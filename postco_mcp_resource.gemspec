@@ -1,0 +1,20 @@
+# frozen_string_literal: true
+
+require_relative "lib/postco_mcp_resource/version"
+
+Gem::Specification.new do |spec|
+  spec.name = "postco_mcp_resource"
+  spec.version = PostcoMcpResource::VERSION
+  spec.authors = ["PostCo"]
+  spec.summary = "Checks the MCP tokens Tapir exchanges for product APIs outside Tapir."
+  spec.homepage = "https://github.com/PostCo/postco-mcp-resource"
+  spec.required_ruby_version = ">= 3.3"
+
+  spec.metadata["allowed_push_host"] = "https://not-published.invalid"
+  spec.metadata["rubygems_mfa_required"] = "true"
+
+  spec.files = Dir["lib/**/*.rb", "README.md"]
+  spec.require_paths = ["lib"]
+
+  spec.add_dependency "jwt", ">= 3.2", "< 4"
+end
