@@ -1,0 +1,122 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class KeySetTest < Minitest::Test
+  def setup
+    @now = 0.0
+    @old_key = OpenSSL::PKey::EC.generate("prime256v1")
+    @new_key = OpenSSL::PKey::EC.generate("prime256v1")
+    @documents = [jwks([@old_key, "old"])]
+    @fetches = 0
+  end
+
+  def test_fetches_once_and_reuses_the_keys
+    keys = key_set
+
+    3.times { assert(keys.key_for("old")) }
+    assert_equal(1, @fetches)
+  end
+
+  def test_refetches_once_for_an_unknown_kid_after_rotation
+    keys = key_set
+    keys.key_for("old")
+    @documents = [jwks([@new_key, "new"])]
+    @now += 31
+
+    assert_equal(@new_key.public_to_pem, keys.key_for("new").public_to_pem)
+    assert_equal(2, @fetches)
+  end
+
+  def test_spaces_out_refetches_for_unknown_kids
+    keys = key_set
+    keys.key_for("old")
+
+    5.times { assert_nil(keys.key_for("forged")) }
+    assert_equal(1, @fetches)
+
+    @now += 31
+    assert_nil(keys.key_for("forged"))
+    assert_equal(2, @fetches)
+  end
+
+  def test_refetches_after_the_cache_expires
+    keys = key_set
+    keys.key_for("old")
+    @now += 601
+
+    keys.key_for("old")
+    assert_equal(2, @fetches)
+  end
+
+  def test_keeps_the_cached_keys_when_a_refetch_fails
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+    @now += 601
+
+    assert(keys.key_for("old"))
+  end
+
+  def test_raises_when_no_keys_were_ever_fetched
+    @documents = [:fail]
+    keys = key_set
+
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_equal(1, @fetches)
+  end
+
+  def test_ignores_keys_that_are_not_es256
+    rsa = OpenSSL::PKey::RSA.generate(2048)
+    @documents = [{ "keys" => [JWT::JWK.new(rsa, kid: "rsa").export, JWT::JWK.new(@old_key, kid: "old").export] }]
+
+    keys = key_set
+    assert_nil(keys.key_for("rsa"))
+    assert(keys.key_for("old"))
+  end
+
+  def test_http_fetcher_reads_a_jwks_document
+    url = serve("200 OK", JSON.generate(jwks([@old_key, "old"])))
+
+    assert_equal("old", PostcoMcpResource::KeySet.http_fetcher(url).call["keys"].first["kid"])
+  end
+
+  def test_http_fetcher_refuses_a_non_success_response
+    url = serve("500 Internal Server Error", "{}")
+
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { PostcoMcpResource::KeySet.http_fetcher(url).call }
+  end
+
+  private
+
+  def serve(status, body)
+    server = TCPServer.new("127.0.0.1", 0)
+    Thread.new do
+      client = server.accept
+      while (line = client.gets) && line != "\r\n"; end
+      client.write("HTTP/1.1 #{status}\r\ncontent-type: application/json\r\n" \
+        "content-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
+      client.close
+      server.close
+    end
+    "http://127.0.0.1:#{server.addr[1]}/oauth/jwks"
+  end
+
+  def key_set
+    PostcoMcpResource::KeySet.new(
+      fetcher: lambda {
+        @fetches += 1
+        document = @documents.first
+        raise SocketError, "unreachable" if document == :fail
+
+        document
+      },
+      clock: -> { @now },
+    )
+  end
+
+  def jwks(*pairs)
+    { "keys" => pairs.map { |key, kid| JWT::JWK.new(key, kid: kid).export } }
+  end
+end

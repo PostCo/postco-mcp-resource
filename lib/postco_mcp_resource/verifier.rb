@@ -1,0 +1,89 @@
+# frozen_string_literal: true
+
+require "jwt"
+
+module PostcoMcpResource
+  # Checks the 60-second token the Worker exchanges for on each tool call (RFC 8693). Cryptography
+  # and claims only: no database, so revocation is only as fresh as the token's expiry.
+  class Verifier
+    ALGORITHM = "ES256"
+    SUPPORTED_VERSION = 1
+    REQUIRED_CLAIMS = ["tid", "shop_domain", "sub", "gid", "jti"].freeze
+
+    REJECTIONS = {
+      missing: "No credential was presented.",
+      expired: "The credential presented has expired.",
+      wrong_audience: "The credential presented was not issued for this API.",
+      wrong_issuer: "The credential presented was not issued by this authorization server.",
+      bad_signature: "The credential presented does not verify.",
+      malformed: "The credential presented is not a valid token.",
+      unsupported_version: "The credential presented is in a format this API does not accept.",
+    }.freeze
+
+    def initialize(issuer:, audience:, keys:, leeway: 10)
+      @issuer = issuer
+      @audience = audience
+      @keys = keys
+      @leeway = leeway
+    end
+
+    def verify(token)
+      reject(:missing) if token.nil? || token.strip.empty?
+
+      payload = decode(token)
+      reject(:unsupported_version) unless payload["ver"] == SUPPORTED_VERSION
+      reject(:malformed) unless REQUIRED_CLAIMS.all? { |claim| present?(payload[claim]) }
+
+      Claims.from_payload(payload)
+    end
+
+    private
+
+    def decode(token)
+      key = signing_key(token)
+      payload, = JWT.decode(
+        token,
+        key,
+        true,
+        algorithm: ALGORITHM,
+        iss: @issuer,
+        verify_iss: true,
+        aud: @audience,
+        verify_aud: true,
+        verify_iat: true,
+        leeway: @leeway,
+        required_claims: ["exp", "iat"],
+      )
+      payload
+    rescue JWT::ExpiredSignature
+      reject(:expired)
+    rescue JWT::InvalidAudError
+      reject(:wrong_audience)
+    rescue JWT::InvalidIssuerError
+      reject(:wrong_issuer)
+    rescue JWT::VerificationError, JWT::IncorrectAlgorithm
+      reject(:bad_signature)
+    rescue JWT::DecodeError
+      reject(:malformed)
+    end
+
+    def signing_key(token)
+      header = JWT::EncodedToken.new(token).header
+      reject(:bad_signature) unless header["alg"] == ALGORITHM
+      kid = header["kid"]
+      reject(:bad_signature) unless kid.is_a?(String)
+
+      @keys.key_for(kid) || reject(:bad_signature)
+    rescue KeySet::UnavailableError
+      raise ServiceUnavailableError, "Credentials cannot be checked right now."
+    end
+
+    def present?(value)
+      !value.nil? && !value.to_s.strip.empty?
+    end
+
+    def reject(reason)
+      raise ConnectionNotFoundError, REJECTIONS.fetch(reason)
+    end
+  end
+end
