@@ -60,7 +60,12 @@ module PostcoMcpResource
     private
 
     def fetch_first_keys
-      @first_fetch.synchronize { refresh if @cache.nil? && claim_fetch }
+      @first_fetch.synchronize do
+        next unless @cache.nil?
+
+        @state.synchronize { @attempted_at = @clock.call }
+        refresh
+      end
     end
 
     def needs_refresh?(kid)

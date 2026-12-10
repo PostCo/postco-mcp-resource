@@ -35,13 +35,21 @@ The repository is private, so the build needs read access to it, for example
 
 ```ruby
 # config/initializers/postco_mcp_resource.rb
+issuer = ENV["MCP_OAUTH_ISSUER"].presence                  # the same value Tapir's MCP_OAUTH_ISSUER holds
+
 PostcoMcpResource.configure do |config|
-  config.issuer = ENV.fetch("MCP_OAUTH_ISSUER")            # the same value Tapir's MCP_OAUTH_ISSUER holds
+  config.issuer = issuer
   config.audience = "order-editing-api"                    # this app's audience name in Tapir's registry
-  config.jwks_url = "#{ENV.fetch("MCP_OAUTH_ISSUER")}/oauth/jwks"
+  config.jwks_url = "#{issuer}/oauth/jwks"
   config.audit_hook = ->(event) { Rails.logger.info(event.to_json) }
 end
+
+# Fails the boot on a bad setting, such as an http JWKS URL, instead of failing each call.
+Rails.application.config.after_initialize { PostcoMcpResource.verifier } if issuer
 ```
+
+With `MCP_OAUTH_ISSUER` unset the app still boots, and its MCP endpoint should answer 503 rather
+than call `PostcoMcpResource.verify!`.
 
 ## Sample concern
 

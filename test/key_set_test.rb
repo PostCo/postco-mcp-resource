@@ -64,7 +64,18 @@ class KeySetTest < Minitest::Test
 
     assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
     assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
-    assert_equal(1, @fetches)
+    assert_equal(2, @fetches)
+  end
+
+  def test_retries_the_first_fetch_on_the_next_request
+    @documents = [:fail]
+    keys = key_set
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+
+    @documents = [jwks([@old_key, "old"])]
+    @now += 1
+
+    assert(keys.key_for("old"))
   end
 
   def test_keeps_the_cached_keys_when_a_refetch_has_no_usable_key
