@@ -38,20 +38,26 @@ module PostcoMcpResource
       end
     end
 
-    def initialize(fetcher:, ttl: 600, refetch_interval: 30, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+    def initialize(fetcher:, ttl: 600, refetch_interval: 30, first_fetch_interval: 2,
+      clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @fetcher = fetcher
       @ttl = ttl
       @refetch_interval = refetch_interval
+      @first_fetch_interval = first_fetch_interval
       @clock = clock
       @state = Mutex.new
-      @first_fetch = Mutex.new
+      @fetching = false
       @cache = nil
       @attempted_at = nil
     end
 
     def key_for(kid)
-      fetch_first_keys if @cache.nil?
-      refresh if needs_refresh?(kid) && claim_fetch
+      cache = @cache
+      if cache.nil?
+        refresh if claim_fetch(@first_fetch_interval)
+      elsif stale?(cache) || !cache.keys.key?(kid)
+        refresh if claim_fetch(@refetch_interval)
+      end
       raise UnavailableError, "no signing keys could be fetched" if @cache.nil?
 
       @cache.keys[kid]
@@ -59,26 +65,17 @@ module PostcoMcpResource
 
     private
 
-    def fetch_first_keys
-      @first_fetch.synchronize do
-        next unless @cache.nil?
-
-        @state.synchronize { @attempted_at = @clock.call }
-        refresh
-      end
+    def stale?(cache)
+      @clock.call - cache.fetched_at > @ttl
     end
 
-    def needs_refresh?(kid)
-      cache = @cache
-      !cache.nil? && (@clock.call - cache.fetched_at > @ttl || !cache.keys.key?(kid))
-    end
-
-    def claim_fetch
+    def claim_fetch(interval)
       @state.synchronize do
-        next false unless @attempted_at.nil? || @clock.call - @attempted_at >= @refetch_interval
+        next false if @fetching
+        next false unless @attempted_at.nil? || @clock.call - @attempted_at >= interval
 
         @attempted_at = @clock.call
-        true
+        @fetching = true
       end
     end
 
@@ -87,6 +84,8 @@ module PostcoMcpResource
       @cache = Cache.new(keys: keys, fetched_at: @clock.call) unless keys.empty?
     rescue StandardError
       nil
+    ensure
+      @state.synchronize { @fetching = false }
     end
 
     def usable_keys(document)

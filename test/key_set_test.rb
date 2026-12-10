@@ -63,19 +63,47 @@ class KeySetTest < Minitest::Test
     keys = key_set
 
     assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
-    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
-    assert_equal(2, @fetches)
+    assert_equal(1, @fetches)
   end
 
-  def test_retries_the_first_fetch_on_the_next_request
+  def test_before_the_first_success_refuses_without_fetching_until_two_seconds_pass
     @documents = [:fail]
     keys = key_set
     assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
-
     @documents = [jwks([@old_key, "old"])]
-    @now += 1
 
+    @now += 1.9
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_equal(1, @fetches)
+
+    @now += 0.1
     assert(keys.key_for("old"))
+    assert_equal(2, @fetches)
+  end
+
+  def test_before_the_first_success_refuses_at_once_while_another_request_fetches
+    release = Queue.new
+    @documents = [:block]
+    @release = release
+    keys = key_set
+    fetching = Thread.new { keys.key_for("old") }
+    Thread.pass until @fetches == 1
+
+    @now += 5
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_equal(1, @fetches)
+
+    release << true
+    assert(fetching.value)
+  end
+
+  def test_once_keys_exist_the_normal_spacing_applies
+    keys = key_set
+    keys.key_for("old")
+
+    @now += 2
+    assert_nil(keys.key_for("forged"))
+    assert_equal(1, @fetches)
   end
 
   def test_keeps_the_cached_keys_when_a_refetch_has_no_usable_key

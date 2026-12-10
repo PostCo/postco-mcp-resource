@@ -15,8 +15,9 @@ and product logic.
 
 - ES256 signature against Tapir's JWKS, cached for 10 minutes. A token signed by a key the cache
   does not know triggers one refetch, at most every 30 seconds, so Tapir can rotate its key. While
-  one request fetches, the others keep using the cached keys. The JWKS URL must be https outside
-  localhost.
+  one request fetches, the others keep using the cached keys. Until the first fetch succeeds,
+  requests answer 503 at once and a fetch is tried at most every 2 seconds. The JWKS URL must be
+  https outside localhost.
 - `iss`, `aud`, `exp` and `iat`, with 10 seconds of leeway.
 - `ver` is `1`, and `tid`, `shop_domain`, `sub`, `gid` and `jti` are present.
 
