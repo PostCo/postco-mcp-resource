@@ -16,8 +16,9 @@ module PostcoMcpResource
         @signing_key ||= OpenSSL::PKey::EC.generate("prime256v1")
       end
 
+      # Shaped as it arrives over HTTP, with string keys.
       def jwks
-        { "keys" => [JWT::JWK.new(signing_key, kid: KEY_ID).export] }
+        JSON.parse(JSON.generate(keys: [JWT::JWK.new(signing_key, kid: KEY_ID).export]))
       end
 
       # Points PostcoMcpResource.verifier at the test key instead of Tapir's JWKS URL.

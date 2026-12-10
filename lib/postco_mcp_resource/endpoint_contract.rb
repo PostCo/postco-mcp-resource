@@ -92,6 +92,10 @@ module PostcoMcpResource
       assert_mcp_refused(400, "invalid_argument", token: contract_token, params: { "filters" => { "shop_id" => "2" } })
     end
 
+    def test_mcp_contract_refuses_a_shop_named_in_another_spelling
+      assert_mcp_refused(400, "invalid_argument", token: contract_token, params: { "shopifyDomain" => "other.myshopify.com" })
+    end
+
     private
 
     def contract_token(**overrides)

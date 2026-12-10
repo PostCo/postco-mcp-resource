@@ -8,15 +8,25 @@ require "jwt"
 module PostcoMcpResource
   # Tapir's public signing keys, cached. An unknown `kid` refetches once, because Tapir may have
   # rotated its key; refetches are spaced out so a stream of forged `kid`s cannot hammer Tapir.
+  #
+  # Once keys are cached, one request fetches while the others keep verifying with the cached keys,
+  # and a fetch that fails or yields no usable key keeps them.
   class KeySet
     class UnavailableError < StandardError; end
 
+    LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"].freeze
+
+    Cache = Data.define(:keys, :fetched_at)
+
     def self.http_fetcher(url, timeout: 5)
       uri = URI(url)
+      unless uri.scheme == "https" || (uri.scheme == "http" && LOCAL_HOSTS.include?(uri.hostname))
+        raise ArgumentError, "jwks_url must use https: #{url}"
+      end
 
       lambda do
         response = Net::HTTP.start(
-          uri.host,
+          uri.hostname,
           uri.port,
           use_ssl: uri.scheme == "https",
           open_timeout: timeout,
@@ -33,48 +43,60 @@ module PostcoMcpResource
       @ttl = ttl
       @refetch_interval = refetch_interval
       @clock = clock
-      @mutex = Mutex.new
-      @keys = nil
-      @fetched_at = nil
+      @state = Mutex.new
+      @first_fetch = Mutex.new
+      @cache = nil
       @attempted_at = nil
     end
 
     def key_for(kid)
-      @mutex.synchronize do
-        refresh if (@keys.nil? || stale?) && refetch_allowed?
-        refresh if lookup(kid).nil? && refetch_allowed?
-        raise UnavailableError, "no signing keys could be fetched" if @keys.nil?
+      fetch_first_keys if @cache.nil?
+      refresh if needs_refresh?(kid) && claim_fetch
+      raise UnavailableError, "no signing keys could be fetched" if @cache.nil?
 
-        lookup(kid)
-      end
+      @cache.keys[kid]
     end
 
     private
 
-    def lookup(kid)
-      @keys&.find { |jwk| jwk[:kid] == kid }&.verify_key
+    def fetch_first_keys
+      @first_fetch.synchronize { refresh if @cache.nil? && claim_fetch }
     end
 
-    def stale?
-      @clock.call - @fetched_at > @ttl
+    def needs_refresh?(kid)
+      cache = @cache
+      !cache.nil? && (@clock.call - cache.fetched_at > @ttl || !cache.keys.key?(kid))
     end
 
-    def refetch_allowed?
-      @attempted_at.nil? || @clock.call - @attempted_at >= @refetch_interval
+    def claim_fetch
+      @state.synchronize do
+        next false unless @attempted_at.nil? || @clock.call - @attempted_at >= @refetch_interval
+
+        @attempted_at = @clock.call
+        true
+      end
     end
 
     def refresh
-      @attempted_at = @clock.call
-      document = @fetcher.call
-      @keys = JWT::JWK::Set.new(document).filter { |jwk| es256?(jwk) }
-      @fetched_at = @attempted_at
-    rescue UnavailableError, JSON::ParserError, JWT::JWKError, SystemCallError, IOError, Timeout::Error,
-           Net::HTTPBadResponse, OpenSSL::SSL::SSLError, SocketError
+      keys = usable_keys(@fetcher.call)
+      @cache = Cache.new(keys: keys, fetched_at: @clock.call) unless keys.empty?
+    rescue StandardError
       nil
     end
 
-    def es256?(jwk)
-      jwk[:kty] == "EC" && jwk[:crv] == "P-256" && [nil, "ES256"].include?(jwk[:alg])
+    def usable_keys(document)
+      entries = document.is_a?(Hash) ? Array(document["keys"]) : []
+      entries.each_with_object({}) do |entry, keys|
+        next unless es256?(entry) && entry["kid"].is_a?(String)
+
+        keys[entry["kid"]] = JWT::JWK.import(entry).verify_key
+      rescue StandardError
+        next
+      end.freeze
+    end
+
+    def es256?(entry)
+      entry.is_a?(Hash) && entry["kty"] == "EC" && entry["crv"] == "P-256" && [nil, "ES256"].include?(entry["alg"])
     end
   end
 end

@@ -53,6 +53,18 @@ class TenantGuardTest < Minitest::Test
     )
   end
 
+  def test_refuses_the_spellings_the_worker_refuses
+    ["shopId", "shop-domain", "SHOP DOMAIN", "shopifyDomain", "myshopify_domain", "tenantId"].each do |key|
+      assert_raises(PostcoMcpResource::InvalidArgumentError, key) do
+        PostcoMcpResource::TenantGuard.check!({ "filters" => { key => "other" } })
+      end
+    end
+  end
+
+  def test_passes_keys_that_only_contain_a_forbidden_word
+    assert_nil(PostcoMcpResource::TenantGuard.check!({ "shop_currency" => "USD", "store_credit" => "1" }))
+  end
+
   def test_reads_parameters_objects
     params = Struct.new(:hash) { def to_unsafe_h = hash }.new({ "store_id" => "2" })
 

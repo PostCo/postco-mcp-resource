@@ -31,6 +31,7 @@ module PostcoMcpResource
       reject(:missing) if token.nil? || token.strip.empty?
 
       payload = decode(token)
+      reject(:malformed) unless issued_in_the_past?(payload["iat"])
       reject(:unsupported_version) unless payload["ver"] == SUPPORTED_VERSION
       reject(:malformed) unless REQUIRED_CLAIMS.all? { |claim| present?(payload[claim]) }
 
@@ -50,7 +51,6 @@ module PostcoMcpResource
         verify_iss: true,
         aud: @audience,
         verify_aud: true,
-        verify_iat: true,
         leeway: @leeway,
         required_claims: ["exp", "iat"],
       )
@@ -69,6 +69,7 @@ module PostcoMcpResource
 
     def signing_key(token)
       header = JWT::EncodedToken.new(token).header
+      reject(:malformed) unless header.is_a?(Hash)
       reject(:bad_signature) unless header["alg"] == ALGORITHM
       kid = header["kid"]
       reject(:bad_signature) unless kid.is_a?(String)
@@ -76,6 +77,11 @@ module PostcoMcpResource
       @keys.key_for(kid) || reject(:bad_signature)
     rescue KeySet::UnavailableError
       raise ServiceUnavailableError, "Credentials cannot be checked right now."
+    end
+
+    # jwt 3.2 checks `iat` with no leeway at all, and 3.3 only when it is passed in another form.
+    def issued_in_the_past?(iat)
+      iat.is_a?(Numeric) && iat <= Time.now.to_i + @leeway
     end
 
     def present?(value)

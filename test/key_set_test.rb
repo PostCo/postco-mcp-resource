@@ -67,9 +67,37 @@ class KeySetTest < Minitest::Test
     assert_equal(1, @fetches)
   end
 
+  def test_keeps_the_cached_keys_when_a_refetch_has_no_usable_key
+    keys = key_set
+    keys.key_for("old")
+    broken = wire(JWT::JWK.new(@new_key, kid: "broken").export.merge(x: "AAAA"))
+
+    [{}, nil, "keys", { "keys" => [] }, { "keys" => [broken] }].each do |document|
+      @documents = [document]
+      @now += 31
+
+      assert(keys.key_for("old"), "lost the cached key after #{document.inspect}")
+    end
+  end
+
+  def test_answers_from_the_cache_while_another_request_fetches
+    keys = key_set
+    keys.key_for("old")
+    release = Queue.new
+    @documents = [:block]
+    @release = release
+    @now += 601
+    fetching = Thread.new { keys.key_for("old") }
+    Thread.pass until @fetches == 2
+
+    assert(keys.key_for("old"))
+    release << true
+    fetching.join
+  end
+
   def test_ignores_keys_that_are_not_es256
     rsa = OpenSSL::PKey::RSA.generate(2048)
-    @documents = [{ "keys" => [JWT::JWK.new(rsa, kid: "rsa").export, JWT::JWK.new(@old_key, kid: "old").export] }]
+    @documents = [wire(keys: [JWT::JWK.new(rsa, kid: "rsa").export, JWT::JWK.new(@old_key, kid: "old").export])]
 
     keys = key_set
     assert_nil(keys.key_for("rsa"))
@@ -80,6 +108,10 @@ class KeySetTest < Minitest::Test
     url = serve("200 OK", JSON.generate(jwks([@old_key, "old"])))
 
     assert_equal("old", PostcoMcpResource::KeySet.http_fetcher(url).call["keys"].first["kid"])
+  end
+
+  def test_http_fetcher_refuses_plain_http_outside_this_machine
+    assert_raises(ArgumentError) { PostcoMcpResource::KeySet.http_fetcher("http://tapir.example/oauth/jwks") }
   end
 
   def test_http_fetcher_refuses_a_non_success_response
@@ -109,6 +141,7 @@ class KeySetTest < Minitest::Test
         @fetches += 1
         document = @documents.first
         raise SocketError, "unreachable" if document == :fail
+        return @release.pop && jwks([@old_key, "old"]) if document == :block
 
         document
       },
@@ -116,7 +149,11 @@ class KeySetTest < Minitest::Test
     )
   end
 
+  def wire(document)
+    JSON.parse(JSON.generate(document))
+  end
+
   def jwks(*pairs)
-    { "keys" => pairs.map { |key, kid| JWT::JWK.new(key, kid: kid).export } }
+    wire(keys: pairs.map { |key, kid| JWT::JWK.new(key, kid: kid).export })
   end
 end

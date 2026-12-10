@@ -23,12 +23,6 @@ module PostcoMcpResource
     end
   end
 
-  class ConnectionRevokedError < Error
-    def initialize(message)
-      super(message, code: "connection_revoked", http_status: 401)
-    end
-  end
-
   class InsufficientScopeError < Error
     def initialize(message)
       super(message, code: "insufficient_scope", http_status: 403)

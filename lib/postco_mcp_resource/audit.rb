@@ -12,6 +12,7 @@ module PostcoMcpResource
 
       hook.call(
         {
+          **extra,
           event: "mcp.resource.call",
           correlation_id: correlation_id,
           tenant_id: claims&.tid,
@@ -25,7 +26,6 @@ module PostcoMcpResource
           arguments: arguments,
           duration_ms: duration_ms,
           outcome: outcome_for(error),
-          **extra,
         }.compact,
       )
     end

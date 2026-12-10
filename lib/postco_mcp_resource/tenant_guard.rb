@@ -1,14 +1,17 @@
 # frozen_string_literal: true
 
 module PostcoMcpResource
-  # The shop comes from the token alone. A request naming one, at any depth, is refused outright
-  # rather than ignored, so a caller learns the field does nothing.
+  # The shop comes from the token alone. A request naming one, at any depth and in any spelling the
+  # Worker also refuses (`shopId`, `shop-domain`), is refused outright rather than ignored, so a
+  # caller learns the field does nothing.
   module TenantGuard
     FORBIDDEN_KEYS = [
       "shop",
       "shop_id",
       "shop_domain",
       "shop_url_name",
+      "shopify_domain",
+      "myshopify_domain",
       "retailer",
       "retailer_id",
       "tenant",
@@ -33,7 +36,7 @@ module PostcoMcpResource
       case value
       when Hash
         value.flat_map do |key, nested|
-          found = FORBIDDEN_KEYS.include?(key.to_s.downcase) ? [key.to_s] : []
+          found = FORBIDDEN.include?(normalised(key)) ? [key.to_s] : []
           found + forbidden_keys_in(plain(nested))
         end
       when Array
@@ -43,8 +46,14 @@ module PostcoMcpResource
       end
     end
 
+    def normalised(key)
+      key.to_s.downcase.gsub(/[-_\s]/, "")
+    end
+
     def plain(value)
       value.respond_to?(:to_unsafe_h) ? value.to_unsafe_h : value
     end
+
+    FORBIDDEN = FORBIDDEN_KEYS.map { |key| normalised(key) }.to_set.freeze
   end
 end

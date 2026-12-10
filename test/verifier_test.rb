@@ -24,6 +24,13 @@ class VerifierTest < Minitest::Test
     assert_equal(1, claims.ver)
   end
 
+  def test_test_jwks_is_shaped_as_it_arrives_over_http
+    jwks = PostcoMcpResource::TestHelpers.jwks
+
+    assert_equal(JSON.parse(JSON.generate(jwks)), jwks)
+    assert_equal(PostcoMcpResource::TestHelpers::KEY_ID, jwks["keys"].first["kid"])
+  end
+
   def test_refuses_a_missing_token
     assert_refused("No credential was presented.", nil)
     assert_refused("No credential was presented.", "  ")
@@ -32,6 +39,14 @@ class VerifierTest < Minitest::Test
   def test_refuses_garbage
     assert_refused("The credential presented is not a valid token.", "not-a-token")
     assert_refused("The credential presented is not a valid token.", "a.b.c")
+  end
+
+  def test_refuses_a_header_that_is_not_an_object
+    ["[]", "null", "1", "true", '"ES256"'].each do |header|
+      encoded = [header, "{}"].map { |part| Base64.urlsafe_encode64(part, padding: false) }.join(".")
+
+      assert_refused("The credential presented is not a valid token.", "#{encoded}.signature")
+    end
   end
 
   def test_refuses_an_expired_token
@@ -46,10 +61,13 @@ class VerifierTest < Minitest::Test
     assert(PostcoMcpResource.verify!(token(iat: now - 65, exp: now - 5)))
   end
 
-  def test_refuses_a_token_issued_in_the_future
-    assert_refused("The credential presented is not a valid token.", token(iat: Time.now.to_i + 120))
+  def test_accepts_a_token_issued_slightly_in_the_future_within_the_leeway
+    assert(PostcoMcpResource.verify!(token(iat: Time.now.to_i + 5)))
   end
 
+  def test_refuses_a_token_issued_in_the_future_beyond_the_leeway
+    assert_refused("The credential presented is not a valid token.", token(iat: Time.now.to_i + 15))
+  end
   def test_refuses_another_audience
     assert_refused("The credential presented was not issued for this API.", token(aud: "analytics-api"))
   end

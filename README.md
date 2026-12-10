@@ -14,7 +14,9 @@ and product logic.
 ## What it checks
 
 - ES256 signature against Tapir's JWKS, cached for 10 minutes. A token signed by a key the cache
-  does not know triggers one refetch, at most every 30 seconds, so Tapir can rotate its key.
+  does not know triggers one refetch, at most every 30 seconds, so Tapir can rotate its key. While
+  one request fetches, the others keep using the cached keys. The JWKS URL must be https outside
+  localhost.
 - `iss`, `aud`, `exp` and `iat`, with 10 seconds of leeway.
 - `ver` is `1`, and `tid`, `shop_domain`, `sub`, `gid` and `jti` are present.
 
@@ -51,7 +53,14 @@ module McpResource
   SCOPE = "order_editing.orders:read"
 
   included do
+    # Otherwise Rails copies a JSON body under the controller's name ("shop" for ShopsController),
+    # which the tenant guard refuses, and the audit records the body twice.
+    wrap_parameters false
+
     rescue_from PostcoMcpResource::Error, with: :render_mcp_error
+    rescue_from ActionController::ParameterMissing do |missing|
+      render_mcp_error(PostcoMcpResource::InvalidArgumentError.new("Missing required parameter '#{missing.param}'."))
+    end
     around_action :audit_mcp_call
     before_action :authenticate_mcp_call
     attr_reader :mcp_claims, :current_shop
@@ -66,7 +75,13 @@ module McpResource
     @current_shop = Shop.find_by(shopify_domain: mcp_claims.shop_domain)
     raise PostcoMcpResource::RetailerInactiveError, "Order Editing is not available for this retailer." if current_shop.nil?
 
-    PostcoMcpResource::TenantGuard.check!(request.query_parameters, request.request_parameters)
+    PostcoMcpResource::TenantGuard.check!(mcp_arguments)
+  end
+
+  # Path, query and body parameters: everything a caller chose.
+  def mcp_arguments
+    request.path_parameters.stringify_keys.except("controller", "action", "format")
+      .merge(request.query_parameters, request.request_parameters)
   end
 
   def audit_mcp_call
@@ -80,7 +95,7 @@ module McpResource
     PostcoMcpResource::Audit.record(
       claims: mcp_claims,
       operation: "#{controller_name}##{action_name}",
-      arguments: request.query_parameters.merge(request.request_parameters),
+      arguments: mcp_arguments,
       duration_ms: ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at) * 1000).round,
       correlation_id: request.request_id,
       error: error,
