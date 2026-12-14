@@ -10,8 +10,8 @@ module PostcoMcpResource
   # rotated its key; refetches are spaced out so a stream of forged `kid`s cannot hammer Tapir.
   #
   # Once keys are cached, one request fetches while the others keep verifying with the cached keys,
-  # and a failed fetch keeps them, but only up to `max_age`: past it, a key Tapir may have retired
-  # is no longer trusted and calls are unavailable until a fetch succeeds.
+  # and a failed fetch keeps them, but only up to `max_age`: past it, while the last refresh failed,
+  # a key Tapir may have retired is no longer trusted and calls are unavailable until a fetch succeeds.
   class KeySet
     # `fetched?` is true only for the call that ran the failed fetch, so a failure is reported once.
     class UnavailableError < StandardError
@@ -89,9 +89,10 @@ module PostcoMcpResource
       @clock.call - cache.fetched_at > @ttl
     end
 
+    # Only while refreshes fail: idle keys past max_age are still Tapir's last answer.
     def forget_keys_past_max_age
       cache = @cache
-      return if cache.nil? || @clock.call - cache.fetched_at <= @max_age
+      return if cache.nil? || @last_failure.nil? || @clock.call - cache.fetched_at <= @max_age
 
       @state.synchronize { @cache = nil if @cache.equal?(cache) }
     end

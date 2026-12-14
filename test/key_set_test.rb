@@ -127,16 +127,14 @@ class KeySetTest < Minitest::Test
     @now += 2
     assert(keys.key_for("old"))
 
-    @now += 101
+    @now += 601
     release = Queue.new
     @release = release
     @documents = [:block]
     fetching = Thread.new { keys.key_for("old") }
     Thread.pass until @fetches == 3
 
-    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
-    assert_nil(error.cause)
-    refute_predicate(error, :fetched?)
+    assert(keys.key_for("old"), "an old failure dropped keys the last refresh fetched")
     release << true
     fetching.join
   end
@@ -155,11 +153,28 @@ class KeySetTest < Minitest::Test
     assert_kind_of(SocketError, error.cause)
   end
 
+  def test_cached_keys_past_the_maximum_age_are_kept_while_the_last_refresh_succeeded
+    keys = key_set
+    keys.key_for("old")
+    @now += 3601
+    release = Queue.new
+    @release = release
+    @documents = [:block]
+    fetching = Thread.new { keys.key_for("old") }
+    Thread.pass until @fetches == 2
+
+    assert(keys.key_for("old"))
+    release << true
+    fetching.join
+  end
+
   def test_the_maximum_age_can_be_set
-    keys = key_set(max_age: 60)
+    keys = key_set(max_age: 60, ttl: 10)
     keys.key_for("old")
     @documents = [:fail]
-    @now += 61
+    @now += 31
+    assert(keys.key_for("old"))
+    @now += 30
 
     assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
   end
