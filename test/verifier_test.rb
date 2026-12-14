@@ -39,6 +39,7 @@ class VerifierTest < Minitest::Test
   def test_refuses_garbage
     assert_refused("The credential presented is not a valid token.", "not-a-token")
     assert_refused("The credential presented is not a valid token.", "a.b.c")
+    assert_refused("The credential presented is not a valid token.", "..")
   end
 
   def test_refuses_a_header_that_is_not_an_object

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "base64"
+require "json"
 require "jwt"
 
 module PostcoMcpResource
@@ -68,7 +70,7 @@ module PostcoMcpResource
     end
 
     def signing_key(token)
-      header = JWT::EncodedToken.new(token).header
+      header = header_of(token)
       reject(:malformed) unless header.is_a?(Hash)
       reject(:bad_signature) unless header["alg"] == ALGORITHM
       kid = header["kid"]
@@ -77,6 +79,14 @@ module PostcoMcpResource
       @keys.key_for(kid) || reject(:bad_signature)
     rescue KeySet::UnavailableError
       raise ServiceUnavailableError, "Credentials cannot be checked right now."
+    end
+
+    # Read the way jwt 3's EncodedToken#header reads it, which jwt 2 does not have. JWT.decode parses
+    # the header again and verifies the token in full.
+    def header_of(token)
+      JSON.parse(Base64.urlsafe_decode64(token.split(".").first.to_s))
+    rescue ArgumentError, JSON::ParserError
+      reject(:malformed)
     end
 
     # jwt 3.2 checks `iat` with no leeway at all, and 3.3 only when it is passed in another form.
