@@ -32,7 +32,7 @@ module PostcoMcpResource
     ].freeze
 
     included do
-      class_attribute :mcp_product_name, :mcp_scope, instance_accessor: false, instance_predicate: false
+      class_attribute :mcp_product_name, instance_accessor: false, instance_predicate: false
 
       wrap_parameters false
 
@@ -52,7 +52,12 @@ module PostcoMcpResource
       end
 
       def requires_mcp_scope(scope)
-        self.mcp_scope = scope
+        @mcp_scope = scope
+      end
+
+      # Each controller's own: a scope declared on a parent does not cover a subclass.
+      def mcp_scope
+        @mcp_scope
       end
 
       def mcp_missing_hooks

@@ -120,6 +120,11 @@ module Dummy
     def show = head(:ok)
   end
 
+  # A parent's scope does not cover it.
+  class LooseInheritingController < LooseShopsController
+    def show = head(:ok)
+  end
+
   # An abstract intermediate with no actions needs no scope.
   class LooseAbstractController < LooseBaseController; end
 
@@ -153,6 +158,7 @@ module Dummy
       get "probes/exception", to: "probes#exception"
       get "unscoped", to: "unscoped#show"
       get "loose/shop", to: "loose_shops#show"
+      get "loose/inheriting", to: "loose_inheriting#show"
       get "hookless/shop", to: "hookless_shops#show"
     end
     scope "internal/v1/mcp" do

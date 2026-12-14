@@ -102,8 +102,8 @@ Rules worth knowing:
 - Name the base controller's modules nested, as above, so `Shop` resolves to the app's or the
   engine's own model.
 - A base controller missing `mcp_product`, `mcp_verifier`, `find_mcp_shop` or `mcp_tenant_id`,
-  and a controller without `requires_mcp_scope`, answer a reported 500 to every call, and the
-  contract test below fails.
+  and a controller without its own `requires_mcp_scope`, answer a reported 500 to every call,
+  and the contract test below fails. A scope declared on a parent does not cover a subclass.
 - The concern's `rescue_from StandardError` overrides any `rescue_from` a parent controller
   declares. Inherit the base from `ActionController::API` (or `ActionController::Base`) directly,
   and add the base's own `rescue_from` after the `include`.

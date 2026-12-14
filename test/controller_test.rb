@@ -246,6 +246,13 @@ class ControllerTest < DummyIntegrationTest
     assert_equal([PostcoMcpResource::Controller::MissingScopeError], @collector.reports.map { |report| report[:error].class })
   end
 
+  def test_a_scope_declared_on_a_parent_does_not_cover_a_subclass
+    status, body = mcp_request(token:, path: "/internal/v1/mcp/loose/inheriting")
+
+    assert_equal([500, "internal_error"], [status, body.dig("error", "code")])
+    assert_equal([PostcoMcpResource::Controller::MissingScopeError], @collector.reports.map { |report| report[:error].class })
+  end
+
   # Tenant
 
   def test_a_token_for_another_tapir_shop_is_refused
@@ -399,6 +406,7 @@ class ControllerTest < DummyIntegrationTest
 
     assert_equal(1, result.failures.size)
     assert_match("Dummy::LooseUnscopedController", result.failures.first.message)
+    assert_match("Dummy::LooseInheritingController", result.failures.first.message)
     refute_match("LooseAbstractController", result.failures.first.message)
   end
 
