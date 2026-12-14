@@ -28,8 +28,10 @@ seconds later.
 
 ```ruby
 # Gemfile
-gem "postco_mcp_resource", git: "https://github.com/PostCo/postco-mcp-resource.git", tag: "v0.1.0"
+gem "postco_mcp_resource", git: "https://github.com/PostCo/postco-mcp-resource.git", tag: "v0.1.1"
 ```
+
+It works with jwt 2.7 through 3.x.
 
 The repository is private, so the build needs read access to it, for example
 `BUNDLE_GITHUB__COM=x-access-token:<token>` in the build environment.
@@ -163,4 +165,11 @@ token = mcp_token_for(shop_domain: "acme.myshopify.com", scopes: ["order_editing
 ```sh
 bundle install
 bundle exec rake test
+```
+
+To run against each supported jwt version:
+
+```sh
+BUNDLE_GEMFILE=gemfiles/jwt_2.gemfile bundle install && BUNDLE_GEMFILE=gemfiles/jwt_2.gemfile bundle exec rake test
+BUNDLE_GEMFILE=gemfiles/jwt_3.gemfile bundle install && BUNDLE_GEMFILE=gemfiles/jwt_3.gemfile bundle exec rake test
 ```
