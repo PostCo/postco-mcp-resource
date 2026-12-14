@@ -7,3 +7,7 @@ require_relative "postco_mcp_resource/key_set"
 require_relative "postco_mcp_resource/verifier"
 require_relative "postco_mcp_resource/tenant_guard"
 require_relative "postco_mcp_resource/audit"
+
+module PostcoMcpResource
+  autoload :Controller, "postco_mcp_resource/controller"
+end
