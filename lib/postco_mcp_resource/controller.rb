@@ -15,6 +15,7 @@ module PostcoMcpResource
     extend ActiveSupport::Concern
 
     class MissingScopeError < StandardError; end
+    class MissingHookError < StandardError; end
 
     REQUIRED_HOOKS = [:mcp_verifier, :find_mcp_shop, :mcp_tenant_id].freeze
     ROUTING_KEYS = ["controller", "action", "format"].freeze
@@ -43,8 +44,6 @@ module PostcoMcpResource
       rescue_from PostcoMcpResource::Error, with: :render_mcp_error
 
       before_action :authenticate_mcp_call
-
-      PostcoMcpResource::Controller.check_hooks_when_defined(self) if is_a?(Class)
     end
 
     class_methods do
@@ -55,18 +54,15 @@ module PostcoMcpResource
       def requires_mcp_scope(scope)
         self.mcp_scope = scope
       end
-    end
 
-    # Runs at the `end` of the including class body, so the hooks may be defined below the include.
-    def self.check_hooks_when_defined(klass)
-      TracePoint.new(:end) do |trace|
-        next unless trace.self.equal?(klass)
+      def mcp_missing_hooks
+        missing = REQUIRED_HOOKS.reject { |hook| method_defined?(hook) || private_method_defined?(hook) }
+        mcp_product_name.blank? ? [:mcp_product, *missing] : missing
+      end
 
-        trace.disable
-        missing = REQUIRED_HOOKS.reject { |hook| klass.method_defined?(hook) || klass.private_method_defined?(hook) }
-        missing.unshift(:mcp_product) if klass.mcp_product_name.blank?
-        raise NotImplementedError, "#{klass.name} must define #{missing.join(", ")}" if missing.any?
-      end.enable
+      def mcp_hooks_present?
+        @mcp_hooks_present ||= mcp_missing_hooks.empty?
+      end
     end
 
     private
@@ -88,6 +84,7 @@ module PostcoMcpResource
     end
 
     def authenticate_mcp_call
+      check_mcp_hooks!
       scope = self.class.mcp_scope
       raise MissingScopeError, "#{self.class.name} must call requires_mcp_scope" if scope.blank?
 
@@ -98,10 +95,16 @@ module PostcoMcpResource
       mcp_claims.require_scope!(scope)
       check_no_shop_in_arguments!
       shop = find_mcp_shop(mcp_claims)
-      raise RetailerInactiveError, "This store doesn't use #{self.class.mcp_product_name}." unless shop
+      raise RetailerInactiveError, "This store doesn't use #{mcp_product_label}." unless shop
 
       check_mcp_tenant!(shop)
       @current_shop = shop
+    end
+
+    def check_mcp_hooks!
+      return if self.class.mcp_hooks_present?
+
+      raise MissingHookError, "#{self.class.name} must define #{self.class.mcp_missing_hooks.join(", ")}"
     end
 
     def verify_mcp_token(verifier)
@@ -166,7 +169,7 @@ module PostcoMcpResource
 
     def render_mcp_internal_error(error)
       report_mcp_failure(error, mcp_error_context(with_claims: true))
-      render_mcp_error(InternalError.new("#{self.class.mcp_product_name} hit an unexpected error."))
+      render_mcp_error(InternalError.new("#{mcp_product_label} hit an unexpected error."))
     end
 
     def render_mcp_unreadable_arguments(_error = nil)
@@ -183,7 +186,12 @@ module PostcoMcpResource
     end
 
     def unavailable_message
-      "#{self.class.mcp_product_name} can't check credentials right now."
+      "#{mcp_product_label} can't check credentials right now."
+    end
+
+    # Only a base controller that forgot `mcp_product` has no name, and it answers 500 to every call.
+    def mcp_product_label
+      self.class.mcp_product_name || "This API"
     end
 
     def mcp_error_context(with_claims: false)

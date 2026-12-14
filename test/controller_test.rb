@@ -330,39 +330,65 @@ class ControllerTest < DummyIntegrationTest
     assert_empty(Dummy::ShopsController.action_methods.grep(/mcp/))
   end
 
-  def test_a_base_controller_missing_a_hook_fails_when_its_class_is_defined
-    error = assert_raises(NotImplementedError) do
+  def test_a_base_controller_missing_a_hook_answers_a_reported_500_before_anything_else
+    2.times do
+      assert_reply(500, "internal_error", token: nil, path: "/internal/v1/mcp/hookless/shop")
+    end
+
+    assert_equal(2, @collector.reports.size)
+    error = @collector.reports.first[:error]
+    assert_kind_of(PostcoMcpResource::Controller::MissingHookError, error)
+    assert_equal("Dummy::HooklessShopsController must define mcp_product, mcp_tenant_id", error.message)
+  end
+
+  def test_an_error_in_a_class_body_is_raised_as_itself
+    assert_raises(NameError) do
       Dummy.module_eval(<<~RUBY, __FILE__, __LINE__ + 1)
-        class MissingHooksController < ActionController::API
+        class BrokenController < ActionController::API
           include PostcoMcpResource::Controller
-
-          private
-
-          def mcp_verifier = nil
+          undefined_setting
         end
       RUBY
     end
+  end
 
-    assert_match("Dummy::MissingHooksController must define mcp_product, find_mcp_shop, mcp_tenant_id", error.message)
+  def test_the_contract_finds_a_base_missing_a_hook
+    result = contract(path: "/internal/v1/mcp/hookless/shop").new("test_mcp_contract_the_base_defines_its_hooks").run
+
+    assert_equal(1, result.failures.size)
+    assert_match("mcp_product, mcp_tenant_id", result.failures.first.message)
+  end
+
+  def test_the_contract_says_so_when_the_endpoint_wrote_no_audit
+    result = contract(path: "/internal/v1/mcp/plain").new("test_mcp_contract_every_controller_under_the_base_declares_a_scope").run
+
+    assert_equal(1, result.failures.size)
+    assert_kind_of(Minitest::Assertion, result.failures.first)
+    assert_match("no audit event", result.failures.first.message)
   end
 
   def test_the_contract_finds_a_controller_that_declares_no_scope
-    result = LooseContract.new("test_mcp_contract_every_controller_under_the_base_declares_a_scope").run
+    result = contract(path: "/internal/v1/mcp/loose/shop")
+      .new("test_mcp_contract_every_controller_under_the_base_declares_a_scope").run
 
     assert_equal(1, result.failures.size)
     assert_match("Dummy::LooseUnscopedController", result.failures.first.message)
+    refute_match("LooseAbstractController", result.failures.first.message)
   end
 
-  class LooseContract < DummyIntegrationTest
-    include PostcoMcpResource::EndpointContract
+  # A contract test class aimed at another endpoint, run by hand rather than by Minitest.
+  def contract(path:)
+    Class.new(DummyIntegrationTest) do
+      include PostcoMcpResource::EndpointContract
 
-    def self.runnable_methods = []
+      def self.runnable_methods = []
 
-    def mcp_request(**request) = super(**request, path: "/internal/v1/mcp/loose/shop")
-    def mcp_shop_domain = "acme.myshopify.com"
-    def mcp_scopes = [SCOPE]
-    def mcp_audience = AUDIENCE
-    def mcp_tid = "1"
+      define_method(:mcp_request) { |**request| super(**request, path:) }
+      def mcp_shop_domain = "acme.myshopify.com"
+      def mcp_scopes = [SCOPE]
+      def mcp_audience = AUDIENCE
+      def mcp_tid = "1"
+    end
   end
 
   private

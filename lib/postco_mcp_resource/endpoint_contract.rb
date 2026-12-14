@@ -148,14 +148,19 @@ module PostcoMcpResource
         end
     end
 
+    def test_mcp_contract_the_base_defines_its_hooks
+      base = mcp_base_controller
+      missing = base.mcp_missing_hooks
+
+      assert_empty(missing, "#{base.name} must define #{missing.join(", ")}")
+    end
+
     def test_mcp_contract_every_controller_under_the_base_declares_a_scope
-      events = capture_mcp_audit_events { mcp_request(token: contract_token) }
-      controller = events.first.fetch(:controller)
-      base = controller.ancestors.reverse.find { |ancestor| ancestor.is_a?(Class) && ancestor.include?(Controller) }
+      base = mcp_base_controller
       Rails.application.eager_load! if defined?(Rails.application) && Rails.application
 
-      unscoped = base.descendants.reject(&:mcp_scope).map(&:name)
-      assert_empty(unscoped, "these controllers under #{base.name} must call requires_mcp_scope")
+      unscoped = base.descendants.select { |controller| controller.action_methods.any? }.reject(&:mcp_scope)
+      assert_empty(unscoped.map(&:name), "these controllers under #{base.name} must call requires_mcp_scope")
     end
 
     private
@@ -163,6 +168,15 @@ module PostcoMcpResource
     def contract_token(**overrides)
       tid = mcp_tid == :unchecked ? "1" : mcp_tid.to_s
       mcp_token_for(**{ audience: mcp_audience, shop_domain: mcp_shop_domain, scopes: mcp_scopes, tid: }.merge(overrides))
+    end
+
+    # The topmost class that includes the concern, found from the controller that answered.
+    def mcp_base_controller
+      events = capture_mcp_audit_events { mcp_request(token: contract_token) }
+      refute_empty(events, "the endpoint wrote no audit event, so it does not include PostcoMcpResource::Controller")
+
+      controller = events.first.fetch(:controller)
+      controller.ancestors.reverse.find { |ancestor| ancestor.is_a?(Class) && ancestor.include?(Controller) }
     end
 
     def capture_mcp_audit_events(&)

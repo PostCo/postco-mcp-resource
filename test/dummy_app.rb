@@ -120,6 +120,25 @@ module Dummy
     def show = head(:ok)
   end
 
+  # An abstract intermediate with no actions needs no scope.
+  class LooseAbstractController < LooseBaseController; end
+
+  # A base that forgot a hook and its product.
+  class HooklessBaseController < ActionController::API
+    include PostcoMcpResource::Controller
+
+    private
+
+    def mcp_verifier = Dummy.verifier
+    def find_mcp_shop(claims) = Dummy.shops[claims.shop_domain]
+  end
+
+  class HooklessShopsController < HooklessBaseController
+    requires_mcp_scope SCOPE
+
+    def show = head(:ok)
+  end
+
   ROUTES = ActionDispatch::Routing::RouteSet.new
   ROUTES.draw do
     scope "internal/v1/mcp", module: "dummy" do
@@ -134,6 +153,10 @@ module Dummy
       get "probes/exception", to: "probes#exception"
       get "unscoped", to: "unscoped#show"
       get "loose/shop", to: "loose_shops#show"
+      get "hookless/shop", to: "hookless_shops#show"
+    end
+    scope "internal/v1/mcp" do
+      get "plain", to: ->(_env) { [200, { "content-type" => "application/json" }, ["{}"]] }
     end
   end
 
