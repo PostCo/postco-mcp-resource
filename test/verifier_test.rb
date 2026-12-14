@@ -103,6 +103,20 @@ class VerifierTest < Minitest::Test
     )
   end
 
+  # CVE-2026-45363: jwt before 2.10.3 accepts HS256 signed with an empty key.
+  def test_refuses_hs256_signed_with_an_empty_key
+    header = { alg: "HS256", kid: PostcoMcpResource::TestHelpers::KEY_ID }
+    now = Time.now.to_i
+    payload = {
+      iss: ISSUER, aud: AUDIENCE, sub: "user:1", tid: "1", shop_domain: "acme.myshopify.com", gid: "1",
+      jti: "forged", ver: 1, iat: now, exp: now + 60,
+    }
+    signing_input = [header, payload].map { |part| Base64.urlsafe_encode64(JSON.generate(part), padding: false) }.join(".")
+    signature = Base64.urlsafe_encode64(OpenSSL::HMAC.digest("SHA256", "", signing_input), padding: false)
+
+    assert_refused("The credential presented does not verify.", "#{signing_input}.#{signature}")
+  end
+
   def test_refuses_an_unsigned_token
     unsigned = JWT.encode({ aud: AUDIENCE, iss: ISSUER }, nil, "none", { kid: PostcoMcpResource::TestHelpers::KEY_ID })
 
