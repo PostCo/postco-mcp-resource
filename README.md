@@ -1,25 +1,31 @@
 # postco_mcp_resource
 
-Checks the tokens the PostCo MCP connector sends to product APIs outside Tapir, such as Order
-Editing and Shoppr.
+The MCP endpoint for PostCo product APIs outside Tapir, such as Order Editing, Shoppr, and the
+Upsell, Loyalty and Reviews engines.
 
 The connector's Worker exchanges the AI host's token at Tapir for a 60-second token aimed at one
-product API (RFC 8693). This gem verifies that token against Tapir's public keys and gives the app
-the shop and scopes it carries. It holds plain Ruby objects only; each app writes a small controller
-concern that calls them.
+product API (RFC 8693). This gem verifies that token against Tapir's public keys, refuses any
+request that names a shop itself, finds the app's shop from the token, audits every call, and
+answers in the error shape the Worker reads. Each app supplies only its verifier, its shop lookup
+and its stored Tapir shop id.
 
-Not in this gem: minting tokens (Tapir does that), finding the shop (each app has its own table),
-and product logic.
+Not in this gem: minting tokens (Tapir does that), the shop tables, and product logic.
 
 ## What it checks
 
 - ES256 signature against Tapir's JWKS, cached for 10 minutes. A token signed by a key the cache
   does not know triggers one refetch, at most every 30 seconds, so Tapir can rotate its key. While
   one request fetches, the others keep using the cached keys. Until the first fetch succeeds,
-  requests answer 503 at once and a fetch is tried at most every 2 seconds. The JWKS URL must be
-  https outside localhost.
-- `iss`, `aud`, `exp` and `iat`, with 10 seconds of leeway.
-- `ver` is `1`, and `tid`, `shop_domain`, `sub`, `gid` and `jti` are present.
+  requests answer 503 at once and a fetch is tried at most every 2 seconds. If refreshes keep
+  failing, cached keys are trusted for at most 1 hour, then calls answer 503 until a fetch
+  succeeds. The JWKS URL must be https outside localhost.
+- `iss`, `exp` and `iat`, with 10 seconds of leeway. `aud` must be exactly this API's audience; a
+  list of audiences is refused.
+- `ver` is `1`; `tid`, `shop_domain`, `sub`, `gid` and `jti` are present, and `tid` and
+  `shop_domain` are strings.
+- The scope the controller declares is granted.
+- No shop is named in the path, query or body, at any depth, in any spelling the Worker refuses.
+- The app has an active shop for `shop_domain`, and its stored Tapir shop id equals `tid`.
 
 It cannot check revocation: a token revoked at Tapir keeps working until it expires, at most 60
 seconds later.
@@ -28,109 +34,115 @@ seconds later.
 
 ```ruby
 # Gemfile
-gem "postco_mcp_resource", git: "https://github.com/PostCo/postco-mcp-resource.git", tag: "v0.1.1"
+gem "postco_mcp_resource", git: "https://github.com/PostCo/postco-mcp-resource.git", tag: "v0.2.0"
 ```
 
-It works with jwt 2.7 through 3.x.
+It needs Ruby 3.3 or later, Rails (actionpack and activesupport) 7.2 or later, and jwt 2.7 through 3.x. An
+engine's gemspec names it as `"postco_mcp_resource", "~> 0.2.0"`; the host app's Gemfile pins the
+git tag, once for every engine.
 
-The repository is private, so the build needs read access to it, for example
-`BUNDLE_GITHUB__COM=x-access-token:<token>` in the build environment.
+## The endpoint
+
+```ruby
+# app/controllers/internal/v1/mcp/base_controller.rb
+module Internal
+  module V1
+    module Mcp
+      class BaseController < ActionController::API
+        include PostcoMcpResource::Controller
+        mcp_product "Order Editing"
+
+        private
+
+        def mcp_verifier = OrderEditing::Mcp.verifier          # nil answers 503 and is not reported
+        def find_mcp_shop(claims) = Shop.active.find_by(shopify_domain: claims.shop_domain)  # nil answers 403
+        def mcp_tenant_id(shop) = shop.tapir_shop_id            # or :unchecked where none is stored
+      end
+    end
+  end
+end
+
+# app/controllers/internal/v1/mcp/shops_controller.rb
+class Internal::V1::Mcp::ShopsController < Internal::V1::Mcp::BaseController
+  requires_mcp_scope "order_editing.edits:read"
+
+  def show = render(json: { shop: { shop_domain: current_shop.shopify_domain } })
+end
+```
+
+An app outside Tapir builds its verifier once, at boot:
 
 ```ruby
 # config/initializers/postco_mcp_resource.rb
-issuer = ENV["MCP_OAUTH_ISSUER"].presence                  # the same value Tapir's MCP_OAUTH_ISSUER holds
-
-PostcoMcpResource.configure do |config|
-  config.issuer = issuer
-  config.audience = "order-editing-api"                    # this app's audience name in Tapir's registry
-  config.jwks_url = "#{issuer}/oauth/jwks"
-  config.audit_hook = ->(event) { Rails.logger.info(event.to_json) }
-end
-
-# Fails the boot on a bad setting, such as an http JWKS URL, instead of failing each call.
-Rails.application.config.after_initialize { PostcoMcpResource.verifier } if issuer
+issuer = ENV["MCP_OAUTH_ISSUER"]                             # the value Tapir mints `iss` from
+OrderEditing::Mcp.verifier =
+  issuer.present? ? PostcoMcpResource::Verifier.remote(issuer:, audience: "order-editing-api") : nil
 ```
 
-With `MCP_OAUTH_ISSUER` unset the app still boots, and its MCP endpoint should answer 503 rather
-than call `PostcoMcpResource.verify!`.
-
-## Sample concern
+An engine inside Tapir gets the issuer and an in-process key fetcher from the host, and builds one
+verifier for its own audience:
 
 ```ruby
-# app/controllers/concerns/mcp_resource.rb
-module McpResource
-  extend ActiveSupport::Concern
+def mcp_verifier
+  return if mcp_issuer.blank? || mcp_key_fetcher.nil?
 
-  SCOPE = "order_editing.orders:read"
-
-  included do
-    # Otherwise Rails copies a JSON body under the controller's name ("shop" for ShopsController),
-    # which the tenant guard refuses, and the audit records the body twice.
-    wrap_parameters false
-
-    rescue_from PostcoMcpResource::Error, with: :render_mcp_error
-    rescue_from ActionController::ParameterMissing do |missing|
-      render_mcp_error(PostcoMcpResource::InvalidArgumentError.new("Missing required parameter '#{missing.param}'."))
-    end
-    around_action :audit_mcp_call
-    before_action :authenticate_mcp_call
-    attr_reader :mcp_claims, :current_shop
-  end
-
-  private
-
-  def authenticate_mcp_call
-    @mcp_claims = PostcoMcpResource.verify!(bearer_token)
-    mcp_claims.require_scope!(SCOPE)
-
-    @current_shop = Shop.find_by(shopify_domain: mcp_claims.shop_domain)
-    raise PostcoMcpResource::RetailerInactiveError, "Order Editing is not available for this retailer." if current_shop.nil?
-
-    PostcoMcpResource::TenantGuard.check!(mcp_arguments)
-  end
-
-  # Path, query and body parameters: everything a caller chose.
-  def mcp_arguments
-    request.path_parameters.stringify_keys.except("controller", "action", "format")
-      .merge(request.query_parameters, request.request_parameters)
-  end
-
-  def audit_mcp_call
-    started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    error = nil
-    yield
-  rescue StandardError => e
-    error = e
-    raise
-  ensure
-    PostcoMcpResource::Audit.record(
-      claims: mcp_claims,
-      operation: "#{controller_name}##{action_name}",
-      arguments: mcp_arguments,
-      duration_ms: ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at) * 1000).round,
-      correlation_id: request.request_id,
-      error: error,
-    )
-  end
-
-  def render_mcp_error(error)
-    render(json: error.body(correlation_id: request.request_id), status: error.http_status)
-  end
-
-  def bearer_token
-    request.headers["Authorization"].to_s[/\ABearer (.+)\z/i, 1]
-  end
+  @mcp_verifier ||= PostcoMcpResource::Verifier.new(
+    issuer: mcp_issuer, audience: "reviews-api", keys: PostcoMcpResource::KeySet.new(fetcher: mcp_key_fetcher),
+  )
 end
 ```
 
-Raise `PostcoMcpResource::Error` subclasses from actions too (`NotFoundError`, `RateLimitedError`,
-or `PostcoMcpResource::Error.new(message, code:, http_status:)` for a code of the app's own). The
-Worker shows `error.code` and `error.message` to the model, so write the message for a merchant.
+Rules worth knowing:
+
+- Name the base controller's modules nested, as above, so `Shop` resolves to the app's or the
+  engine's own model.
+- A base controller missing `mcp_product`, `mcp_verifier`, `find_mcp_shop` or `mcp_tenant_id`
+  fails when its class is defined. A controller without `requires_mcp_scope` answers a reported
+  500 to every call, and the contract test below fails.
+- `mcp_tenant_id` returns `:unchecked` only where the app stores no Tapir shop id for that shop;
+  `nil` is refused.
+- Raise `PostcoMcpResource::Error` subclasses from actions, or
+  `PostcoMcpResource::Error.new(message, code:, http_status:)` for a code of the app's own. The
+  Worker shows `error.code` and `error.message` to the model, so write the message for a merchant.
+
+### The key fetcher
+
+A `KeySet` fetcher is any callable that returns the JWKS as it arrives over HTTP: a Hash with
+**string** keys, `{ "keys" => [{ "kty" => "EC", "crv" => "P-256", "kid" => "...", ... }] }`. Tapir's
+in-process document has symbol keys, so its fetcher returns `SigningKey.jwks.deep_stringify_keys`.
+Any other shape, or a document with no ES256 P-256 key with a string `kid`, is a failed fetch.
+
+### Audit and reporting
+
+Every call writes one audit event, after the reply is final, with the keys `Audit.event` builds.
+The default sink logs it as one JSON line; override `mcp_audit(event)` to send it elsewhere. The
+audit is best effort: a sink that raises is logged and the reply stands.
+
+The gem decides when to report; `report_mcp_error(error, context)` decides where. The default
+calls `Rails.error.report` at error level and logs one line with the cause chain. Every report is
+error level.
+
+| Failure | Reply | Reported |
+|---|---|---|
+| Verifier is nil | 503 | no: unset is how an app turns the endpoint off |
+| JWKS fetch failed | 503 | once per failed fetch, by the call that ran it, with the fetch error as `cause` |
+| Unexpected exception, or a controller without a scope | 500 | yes, with the claims' tenant and shop when there are any |
+| A refusal (4xx) | 4xx | never; it is audited |
+| A raising sink | unchanged | logged, never reported through the sink that failed |
 
 ## Tests
 
-`PostcoMcpResource::TestHelpers` signs tokens with a key generated for the test run, and
-`PostcoMcpResource::EndpointContract` runs the same refusals against every app's real endpoint.
+`PostcoMcpResource::TestHelpers` signs tokens with a key generated for the test run.
+`TestHelpers.verifier(audience:)` trusts them; for an engine, set its issuer to
+`TestHelpers::ISSUER` and its fetcher to `TestHelpers.key_fetcher` instead.
+
+```ruby
+include PostcoMcpResource::TestHelpers
+
+token = mcp_token_for(audience: "order-editing-api", shop_domain: "acme.myshopify.com", scopes: ["order_editing.edits:read"])
+```
+
+`PostcoMcpResource::EndpointContract` runs the same refusals against every app's real endpoint:
 
 ```ruby
 # test/integration/mcp_contract_test.rb
@@ -139,37 +151,33 @@ require "postco_mcp_resource/endpoint_contract"
 class McpContractTest < ActionDispatch::IntegrationTest
   include PostcoMcpResource::EndpointContract
 
-  def mcp_shop_domain = shops(:acme).shopify_domain
-  def mcp_scopes = [McpResource::SCOPE]
+  setup { @was, OrderEditing::Mcp.verifier = OrderEditing::Mcp.verifier, PostcoMcpResource::TestHelpers.verifier(audience: mcp_audience) }
+  teardown { OrderEditing::Mcp.verifier = @was }
 
-  def mcp_request(token:, params: {})
-    headers = token ? { "Authorization" => "Bearer #{token}" } : {}
-    get(mcp_orders_path, params: params, headers: headers)
-    [response.status, response.parsed_body]
+  def mcp_audience = "order-editing-api"
+  def mcp_shop_domain = shops(:acme).shopify_domain
+  def mcp_scopes = ["order_editing.edits:read"]
+  def mcp_tid = :unchecked                                    # or the shop's stored Tapir shop id
+
+  def mcp_request(token:, params: {}, query: nil, body: nil, content_type: nil)
+    path = "/internal/v1/mcp/shop"
+    headers = { "Authorization" => ("Bearer #{token}" if token), "Content-Type" => content_type }.compact
+    env = body ? { "RAW_POST_DATA" => body, "CONTENT_LENGTH" => body.bytesize.to_s } : {}
+    get(query ? "#{path}?#{query}" : path, params:, headers:, env:)
+    [response.status, response.parsed_body, response.headers]
   end
 end
 ```
 
-Other tests can sign their own tokens:
-
-```ruby
-include PostcoMcpResource::TestHelpers
-
-setup { PostcoMcpResource::TestHelpers.install! }
-
-token = mcp_token_for(shop_domain: "acme.myshopify.com", scopes: ["order_editing.orders:read"])
-```
+The contract skips its `tid` test when `mcp_tid` is `:unchecked`. Keep tests of the app's own shop
+rules (uninstalled, banned, unsubscribed) in the app.
 
 ## Development
 
-```sh
-bundle install
-bundle exec rake test
-```
-
-To run against each supported jwt version:
+Each gemfile pins one jwt and one actionpack version:
 
 ```sh
-BUNDLE_GEMFILE=gemfiles/jwt_2.gemfile bundle install && BUNDLE_GEMFILE=gemfiles/jwt_2.gemfile bundle exec rake test
-BUNDLE_GEMFILE=gemfiles/jwt_3.gemfile bundle install && BUNDLE_GEMFILE=gemfiles/jwt_3.gemfile bundle exec rake test
+for gemfile in gemfiles/jwt_*_actionpack_*.gemfile; do
+  BUNDLE_GEMFILE=$gemfile bundle install && BUNDLE_GEMFILE=$gemfile bundle exec rake test
+done
 ```

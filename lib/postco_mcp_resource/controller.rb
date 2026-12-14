@@ -8,15 +8,9 @@ require "active_support/notifications"
 require "postco_mcp_resource"
 
 module PostcoMcpResource
-  # The whole MCP endpoint for one app. The base controller includes it, names the product with
-  # `mcp_product`, and defines:
-  #
-  #   mcp_verifier         -> a Verifier, or nil while the endpoint is not configured (503)
-  #   find_mcp_shop(claims) -> the shop the token's shop_domain names, or nil (403)
-  #   mcp_tenant_id(shop)  -> the Tapir shop id stored for that shop, or :unchecked
-  #
-  # Each controller under it declares its scope with `requires_mcp_scope`. The shop comes from the
-  # token alone; a request naming one is refused.
+  # The base controller names its product with `mcp_product` and defines mcp_verifier (nil answers
+  # 503), find_mcp_shop(claims) (nil answers 403) and mcp_tenant_id(shop) (the stored Tapir shop id,
+  # or :unchecked). Each controller under it declares `requires_mcp_scope`.
   module Controller
     extend ActiveSupport::Concern
 

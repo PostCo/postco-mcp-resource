@@ -6,7 +6,7 @@ Gem::Specification.new do |spec|
   spec.name = "postco_mcp_resource"
   spec.version = PostcoMcpResource::VERSION
   spec.authors = ["PostCo"]
-  spec.summary = "Checks the MCP tokens Tapir exchanges for product APIs outside Tapir."
+  spec.summary = "The MCP endpoint for PostCo product APIs outside Tapir, as a Rails concern."
   spec.homepage = "https://github.com/PostCo/postco-mcp-resource"
   spec.required_ruby_version = ">= 3.3"
 
