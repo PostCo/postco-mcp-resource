@@ -16,5 +16,6 @@ Gem::Specification.new do |spec|
   spec.files = Dir["lib/**/*.rb", "README.md"]
   spec.require_paths = ["lib"]
 
-  spec.add_dependency "jwt", ">= 3.2", "< 4"
+  spec.add_dependency "base64"
+  spec.add_dependency "jwt", ">= 2.7", "< 4"
 end
