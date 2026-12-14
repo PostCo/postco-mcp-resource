@@ -3,6 +3,8 @@
 require "test_helper"
 
 class KeySetTest < Minitest::Test
+  include ServesHttp
+
   def setup
     @now = 0.0
     @old_key = OpenSSL::PKey::EC.generate("prime256v1")
@@ -240,7 +242,7 @@ class KeySetTest < Minitest::Test
   end
 
   def test_http_fetcher_reads_a_jwks_document
-    url = serve("200 OK", JSON.generate(jwks([@old_key, "old"])))
+    url = "#{serve("200 OK", JSON.generate(jwks([@old_key, "old"])))}/oauth/jwks"
 
     assert_equal("old", PostcoMcpResource::KeySet.http_fetcher(url).call["keys"].first["kid"])
   end
@@ -250,25 +252,12 @@ class KeySetTest < Minitest::Test
   end
 
   def test_http_fetcher_refuses_a_non_success_response
-    url = serve("500 Internal Server Error", "{}")
+    url = "#{serve("500 Internal Server Error", "{}")}/oauth/jwks"
 
     assert_raises(PostcoMcpResource::KeySet::UnavailableError) { PostcoMcpResource::KeySet.http_fetcher(url).call }
   end
 
   private
-
-  def serve(status, body)
-    server = TCPServer.new("127.0.0.1", 0)
-    Thread.new do
-      client = server.accept
-      while (line = client.gets) && line != "\r\n"; end
-      client.write("HTTP/1.1 #{status}\r\ncontent-type: application/json\r\n" \
-        "content-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
-      client.close
-      server.close
-    end
-    "http://127.0.0.1:#{server.addr[1]}/oauth/jwks"
-  end
 
   def key_set(**options)
     PostcoMcpResource::KeySet.new(

@@ -11,6 +11,7 @@ module PostcoMcpResource
     ALGORITHM = "ES256"
     SUPPORTED_VERSION = 1
     REQUIRED_CLAIMS = ["tid", "shop_domain", "sub", "gid", "jti"].freeze
+    STRING_CLAIMS = ["tid", "shop_domain"].freeze
 
     REJECTIONS = {
       missing: "No credential was presented.",
@@ -22,7 +23,22 @@ module PostcoMcpResource
       unsupported_version: "The credential presented is in a format this API does not accept.",
     }.freeze
 
+    # For an app outside Tapir: fetches `<issuer>/oauth/jwks` over https. Spaces and a trailing
+    # slash are removed from the issuer, as Tapir removes them before minting.
+    def self.remote(issuer:, audience:)
+      issuer = issuer.to_s.strip.delete_suffix("/")
+      raise ArgumentError, "PostcoMcpResource::Verifier needs an issuer" if issuer.empty?
+
+      new(issuer:, audience:, keys: KeySet.new(fetcher: KeySet.http_fetcher("#{issuer}/oauth/jwks")))
+    end
+
+    attr_reader :audience
+
     def initialize(issuer:, audience:, keys:, leeway: 10)
+      { issuer:, audience: }.each do |name, value|
+        raise ArgumentError, "PostcoMcpResource::Verifier needs an #{name}" unless value.is_a?(String) && !value.strip.empty?
+      end
+
       @issuer = issuer
       @audience = audience
       @keys = keys
@@ -33,9 +49,11 @@ module PostcoMcpResource
       reject(:missing) if token.nil? || token.strip.empty?
 
       payload = decode(token)
+      reject(:wrong_audience) unless payload["aud"] == @audience
       reject(:malformed) unless issued_in_the_past?(payload["iat"])
       reject(:unsupported_version) unless payload["ver"] == SUPPORTED_VERSION
       reject(:malformed) unless REQUIRED_CLAIMS.all? { |claim| present?(payload[claim]) }
+      reject(:malformed) unless STRING_CLAIMS.all? { |claim| payload[claim].is_a?(String) }
 
       Claims.from_payload(payload)
     end

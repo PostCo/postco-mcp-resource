@@ -9,6 +9,7 @@ module PostcoMcpResource
   # Signs tokens the way Tapir's exchange does, with a key generated for this test run. Never load
   # this outside tests: it is the only token minting in this gem.
   module TestHelpers
+    ISSUER = "https://issuer.test"
     KEY_ID = "postco-mcp-resource-test"
 
     class << self
@@ -21,29 +22,23 @@ module PostcoMcpResource
         JSON.parse(JSON.generate(keys: [JWT::JWK.new(signing_key, kid: KEY_ID).export]))
       end
 
-      # Points PostcoMcpResource.verifier at the test key instead of Tapir's JWKS URL.
-      def install!
-        config = PostcoMcpResource.config
-        if config.issuer.nil? || config.audience.nil?
-          raise ArgumentError, "Configure PostcoMcpResource issuer and audience before installing test keys"
-        end
+      def key_fetcher
+        -> { jwks }
+      end
 
-        PostcoMcpResource.verifier = Verifier.new(
-          issuer: config.issuer,
-          audience: config.audience,
-          leeway: config.leeway,
-          keys: KeySet.new(fetcher: -> { jwks }),
-        )
+      # Trusts tokens from `mcp_token_for` with the same audience.
+      def verifier(audience:)
+        Verifier.new(issuer: ISSUER, audience:, keys: KeySet.new(fetcher: key_fetcher))
       end
     end
 
     # A claim set to nil in `overrides` is left out of the token.
-    def mcp_token_for(shop_domain:, scopes:, signing_key: TestHelpers.signing_key, kid: KEY_ID, algorithm: "ES256",
-      **overrides)
+    def mcp_token_for(audience:, shop_domain:, scopes:, signing_key: TestHelpers.signing_key, kid: KEY_ID,
+      algorithm: "ES256", **overrides)
       now = Time.now.to_i
       claims = {
-        iss: PostcoMcpResource.config.issuer,
-        aud: PostcoMcpResource.config.audience,
+        iss: ISSUER,
+        aud: audience,
         sub: "user:1",
         subject_type: "user",
         tid: "1",

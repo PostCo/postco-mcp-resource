@@ -8,23 +8,16 @@ class ClaimsTest < Minitest::Test
   end
 
   def test_require_scope_passes_a_granted_scope
-    assert_nil(claims(["order_editing.orders:read"]).require_scope!("order_editing.orders:read"))
+    assert_nil(claims(["order_editing.edits:read"]).require_scope!("order_editing.edits:read"))
   end
 
   def test_require_scope_refuses_an_ungranted_scope
     error = assert_raises(PostcoMcpResource::InsufficientScopeError) do
-      claims(["returns.analytics:read"]).require_scope!("order_editing.orders:read")
+      claims(["returns.analytics:read"]).require_scope!("order_editing.edits:read")
     end
 
     assert_equal(403, error.http_status)
-    assert_match("order_editing.orders:read", error.message)
-  end
-
-  def test_require_any_scope_needs_one_of_the_accepted_scopes
-    granted = claims(["order_editing.orders:read"])
-
-    assert_nil(granted.require_any_scope!(["order_editing.orders:read", "order_editing.orders:write"]))
-    assert_raises(PostcoMcpResource::InsufficientScopeError) { granted.require_any_scope!(["shoppr.size_charts:read"]) }
+    assert_match("order_editing.edits:read", error.message)
   end
 
   def test_a_missing_scope_claim_grants_nothing
@@ -74,13 +67,19 @@ end
 
 class ErrorTest < Minitest::Test
   def test_body_matches_the_shape_the_worker_reads
-    error = PostcoMcpResource::RateLimitedError.new("Too many calls.")
+    error = PostcoMcpResource::InvalidArgumentError.new("No such field.")
 
     assert_equal(
-      { error: { code: "rate_limited", message: "Too many calls.", correlation_id: "abc" } },
+      { error: { code: "invalid_argument", message: "No such field.", correlation_id: "abc" } },
       error.body(correlation_id: "abc"),
     )
-    assert_equal({ error: { code: "rate_limited", message: "Too many calls." } }, error.body)
+    assert_equal({ error: { code: "invalid_argument", message: "No such field." } }, error.body)
+  end
+
+  def test_internal_error_is_a_500
+    error = PostcoMcpResource::InternalError.new("Reviews hit an unexpected error.")
+
+    assert_equal([500, "internal_error"], [error.http_status, error.code])
   end
 
   def test_apps_can_add_their_own_codes
@@ -91,20 +90,17 @@ class ErrorTest < Minitest::Test
 end
 
 class AuditTest < Minitest::Test
-  include ConfiguredGem
-
   def setup
-    @events = []
-    PostcoMcpResource.config.audit_hook = ->(event) { @events << event }
     @claims = PostcoMcpResource::Claims.from_payload(
       "tid" => "7", "shop_domain" => "acme.myshopify.com", "sub" => "shop:7", "subject_type" => "shop",
       "cid" => "https://client.example", "gid" => "9", "jti" => "j1", "scp" => [],
     )
   end
 
-  def test_records_one_event_with_the_shared_keys
-    PostcoMcpResource::Audit.record(
+  def test_builds_one_event_with_the_shared_keys
+    event = PostcoMcpResource::Audit.event(
       claims: @claims, operation: "orders#show", arguments: { "id" => "1" }, duration_ms: 12, correlation_id: "c1",
+      error: nil,
     )
 
     assert_equal(
@@ -113,24 +109,20 @@ class AuditTest < Minitest::Test
         subject: "shop:7", subject_type: "shop", client: "https://client.example", grant_id: "9", token_id: "j1",
         operation: "orders#show", arguments: { "id" => "1" }, duration_ms: 12, outcome: "success",
       },
-      @events.first,
+      event,
     )
-    assert_equal(1, @events.size)
   end
 
   def test_outcome_is_the_error_code_or_internal_error
-    PostcoMcpResource::Audit.record(
-      claims: nil, operation: "o", arguments: {}, duration_ms: 1, error: PostcoMcpResource::NotFoundError.new("x"),
+    refused = PostcoMcpResource::Audit.event(
+      claims: nil, operation: "o", arguments: {}, duration_ms: 1, correlation_id: nil,
+      error: PostcoMcpResource::RetailerInactiveError.new("x"),
     )
-    PostcoMcpResource::Audit.record(claims: @claims, operation: "o", arguments: {}, duration_ms: 1, error: RuntimeError.new)
+    failed = PostcoMcpResource::Audit.event(
+      claims: @claims, operation: "o", arguments: {}, duration_ms: 1, correlation_id: nil, error: RuntimeError.new,
+    )
 
-    assert_equal(["not_found", "internal_error"], @events.map { |event| event[:outcome] })
-    refute(@events.first.key?(:tenant_id))
-  end
-
-  def test_does_nothing_without_a_hook
-    PostcoMcpResource.config.audit_hook = nil
-
-    assert_nil(PostcoMcpResource::Audit.record(claims: @claims, operation: "o", arguments: {}, duration_ms: 1))
+    assert_equal(["retailer_inactive", "internal_error"], [refused[:outcome], failed[:outcome]])
+    refute(refused.key?(:tenant_id))
   end
 end

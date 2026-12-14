@@ -3,21 +3,19 @@
 require "test_helper"
 
 class VerifierTest < Minitest::Test
-  include ConfiguredGem
   include PostcoMcpResource::TestHelpers
+  include ServesHttp
 
   def setup
-    PostcoMcpResource::TestHelpers.install!
+    @verifier = PostcoMcpResource::TestHelpers.verifier(audience: AUDIENCE)
   end
 
   def test_returns_the_claims_of_a_valid_token
-    token = mcp_token_for(shop_domain: "acme.myshopify.com", scopes: ["order_editing.orders:read"], tid: "42")
-
-    claims = PostcoMcpResource.verify!(token)
+    claims = @verifier.verify(token(tid: "42"))
 
     assert_equal("42", claims.tid)
     assert_equal("acme.myshopify.com", claims.shop_domain)
-    assert_equal(["order_editing.orders:read"], claims.scopes)
+    assert_equal([SCOPE], claims.scopes)
     assert_equal("user:1", claims.sub)
     assert_equal("user", claims.subject_type)
     assert_equal("1", claims.gid)
@@ -59,16 +57,17 @@ class VerifierTest < Minitest::Test
   def test_accepts_a_token_just_past_expiry_within_the_leeway
     now = Time.now.to_i
 
-    assert(PostcoMcpResource.verify!(token(iat: now - 65, exp: now - 5)))
+    assert(@verifier.verify(token(iat: now - 65, exp: now - 5)))
   end
 
   def test_accepts_a_token_issued_slightly_in_the_future_within_the_leeway
-    assert(PostcoMcpResource.verify!(token(iat: Time.now.to_i + 5)))
+    assert(@verifier.verify(token(iat: Time.now.to_i + 5)))
   end
 
   def test_refuses_a_token_issued_in_the_future_beyond_the_leeway
     assert_refused("The credential presented is not a valid token.", token(iat: Time.now.to_i + 15))
   end
+
   def test_refuses_another_audience
     assert_refused("The credential presented was not issued for this API.", token(aud: "analytics-api"))
   end
@@ -76,7 +75,7 @@ class VerifierTest < Minitest::Test
   def test_refuses_another_issuer
     assert_refused(
       "The credential presented was not issued by this authorization server.",
-      token(iss: "https://evil.example"),
+      token(iss: "https://evil.test"),
     )
   end
 
@@ -139,31 +138,76 @@ class VerifierTest < Minitest::Test
     assert_refused("The credential presented is not a valid token.", token(shop_domain: ""))
   end
 
-  def test_reports_unavailable_when_no_keys_can_be_fetched
-    PostcoMcpResource.verifier = PostcoMcpResource::Verifier.new(
+  def test_refuses_a_token_for_several_audiences_even_with_this_one
+    assert_refused("The credential presented was not issued for this API.", token(aud: [AUDIENCE, "loyalty-api"]))
+    assert_refused("The credential presented was not issued for this API.", token(aud: [AUDIENCE]))
+  end
+
+  def test_refuses_a_tenant_or_shop_domain_that_is_not_a_string
+    assert_refused("The credential presented is not a valid token.", token(tid: 7))
+    assert_refused("The credential presented is not a valid token.", token(shop_domain: 5))
+    assert_refused("The credential presented is not a valid token.", token(tid: ["7"]))
+  end
+
+  def test_unavailable_keys_become_service_unavailable_with_the_key_failure_as_cause
+    verifier = PostcoMcpResource::Verifier.new(
       issuer: ISSUER,
       audience: AUDIENCE,
       keys: PostcoMcpResource::KeySet.new(fetcher: -> { raise SocketError, "down" }),
     )
 
-    error = assert_raises(PostcoMcpResource::ServiceUnavailableError) { PostcoMcpResource.verify!(token) }
+    error = assert_raises(PostcoMcpResource::ServiceUnavailableError) { verifier.verify(token) }
     assert_equal(503, error.http_status)
+    assert_kind_of(PostcoMcpResource::KeySet::UnavailableError, error.cause)
+    assert_kind_of(SocketError, error.cause.cause)
   end
 
-  def test_refuses_to_build_a_verifier_without_configuration
-    PostcoMcpResource.reset!
+  def test_refuses_to_build_a_verifier_without_an_issuer_or_audience
+    keys = PostcoMcpResource::KeySet.new(fetcher: PostcoMcpResource::TestHelpers.key_fetcher)
 
-    assert_raises(ArgumentError) { PostcoMcpResource.verifier }
+    [nil, "", "  "].each do |blank|
+      assert_raises(ArgumentError) { PostcoMcpResource::Verifier.new(issuer: blank, audience: AUDIENCE, keys:) }
+      assert_raises(ArgumentError) { PostcoMcpResource::Verifier.new(issuer: ISSUER, audience: blank, keys:) }
+    end
+  end
+
+  def test_exposes_its_audience
+    assert_equal(AUDIENCE, @verifier.audience)
+  end
+
+  def test_remote_fetches_the_issuers_jwks_and_ignores_spaces_and_a_trailing_slash
+    issuer = serve("200 OK", JSON.generate(PostcoMcpResource::TestHelpers.jwks))
+    verifier = PostcoMcpResource::Verifier.remote(issuer: " #{issuer}/ ", audience: AUDIENCE)
+
+    assert_equal("acme.myshopify.com", verifier.verify(token(iss: issuer)).shop_domain)
+  end
+
+  def test_remote_refuses_a_blank_issuer
+    [nil, "", " / "].each do |blank|
+      assert_raises(ArgumentError) { PostcoMcpResource::Verifier.remote(issuer: blank, audience: AUDIENCE) }
+    end
+  end
+
+  def test_remote_refuses_plain_http_outside_this_machine
+    assert_raises(ArgumentError) { PostcoMcpResource::Verifier.remote(issuer: "http://issuer.test", audience: AUDIENCE) }
+  end
+
+  def test_test_tokens_take_their_audience_and_any_claim_as_an_override
+    other = mcp_token_for(audience: "loyalty-api", shop_domain: "acme.myshopify.com", scopes: [])
+
+    assert_equal("acme.myshopify.com", PostcoMcpResource::TestHelpers.verifier(audience: "loyalty-api").verify(other).shop_domain)
+    assert_refused("The credential presented was not issued for this API.", other)
+    assert_refused("The credential presented was not issued by this authorization server.", token(iss: "https://other.test"))
   end
 
   private
 
   def token(**overrides)
-    mcp_token_for(**{ shop_domain: "acme.myshopify.com", scopes: ["order_editing.orders:read"] }.merge(overrides))
+    mcp_token_for(**{ audience: AUDIENCE, shop_domain: "acme.myshopify.com", scopes: [SCOPE] }.merge(overrides))
   end
 
   def assert_refused(message, token)
-    error = assert_raises(PostcoMcpResource::ConnectionNotFoundError) { PostcoMcpResource.verify!(token) }
+    error = assert_raises(PostcoMcpResource::ConnectionNotFoundError) { @verifier.verify(token) }
     assert_equal(message, error.message)
     assert_equal(401, error.http_status)
     assert_equal("connection_not_found", error.code)

@@ -13,13 +13,9 @@ module PostcoMcpResource
   #     with string keys.
   #   mcp_shop_domain -> a myshopify domain the app has a shop for.
   #   mcp_scopes      -> scopes that let the endpoint answer.
+  #   mcp_audience    -> the audience the app's verifier accepts.
   module EndpointContract
     include TestHelpers
-
-    def before_setup
-      super
-      TestHelpers.install!
-    end
 
     def test_mcp_contract_answers_a_valid_token
       status, = mcp_request(token: contract_token)
@@ -99,7 +95,7 @@ module PostcoMcpResource
     private
 
     def contract_token(**overrides)
-      mcp_token_for(**{ shop_domain: mcp_shop_domain, scopes: mcp_scopes }.merge(overrides))
+      mcp_token_for(**{ audience: mcp_audience, shop_domain: mcp_shop_domain, scopes: mcp_scopes }.merge(overrides))
     end
 
     def assert_mcp_refused(status, code, token:, params: {})
