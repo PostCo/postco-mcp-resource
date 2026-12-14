@@ -213,6 +213,32 @@ class ControllerTest < DummyIntegrationTest
     assert_match(/KeySet::UnavailableError: .* <- caused by SocketError: down/, Dummy::LOG.string)
   end
 
+  def test_a_failed_refresh_is_reported_once_while_the_cached_key_still_answers
+    now = 0
+    fail_fetch = false
+    Dummy.verifier = verifier_with_keys(
+      -> { fail_fetch ? raise(SocketError, "down") : PostcoMcpResource::TestHelpers.jwks }, clock: -> { now },
+    )
+    assert_equal(200, mcp_request(token:).first)
+    fail_fetch = true
+    now += 601
+
+    status, = mcp_request(token:)
+    correlation_id = response.headers["X-Request-Id"]
+    second_status, = mcp_request(token:)
+
+    assert_equal([200, 200], [status, second_status])
+    assert_equal(1, @collector.reports.size)
+    report = @collector.reports.first
+    assert_kind_of(PostcoMcpResource::KeySet::UnavailableError, report[:error])
+    assert_kind_of(SocketError, report[:error].cause)
+    assert_equal(:error, report[:severity])
+    assert_equal(
+      { mcp_operation: "dummy/shops#show", correlation_id: },
+      report[:context].slice(:mcp_operation, :correlation_id, :tenant_id, :shop_domain),
+    )
+  end
+
   def test_a_missing_scope_is_a_reported_500_before_the_token_is_read
     status, body = mcp_request(token: nil, path: "/internal/v1/mcp/unscoped")
 
@@ -397,10 +423,10 @@ class ControllerTest < DummyIntegrationTest
     mcp_token_for(**{ audience: AUDIENCE, shop_domain: "acme.myshopify.com", scopes: [SCOPE] }.merge(overrides))
   end
 
-  def verifier_with_keys(fetcher)
+  def verifier_with_keys(fetcher, **options)
     PostcoMcpResource::Verifier.new(
       issuer: PostcoMcpResource::TestHelpers::ISSUER, audience: AUDIENCE,
-      keys: PostcoMcpResource::KeySet.new(fetcher:),
+      keys: PostcoMcpResource::KeySet.new(fetcher:, **options),
     )
   end
 

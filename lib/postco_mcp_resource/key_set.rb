@@ -62,14 +62,17 @@ module PostcoMcpResource
       @cache = nil
       @attempted_at = nil
       @last_failure = nil
+      @had_keys = false
     end
 
+    # Yields the failure, without changing the answer, when this call ran a refresh that failed
+    # while the cached key still answers.
     def key_for(kid)
       forget_keys_past_max_age
       failure = nil
       cache = @cache
       if cache.nil?
-        failure = refresh if claim_fetch(@first_fetch_interval)
+        failure = refresh if claim_fetch(@had_keys ? @refetch_interval : @first_fetch_interval)
       elsif stale?(cache) || !cache.keys.key?(kid)
         failure = refresh if claim_fetch(@refetch_interval)
       end
@@ -80,10 +83,18 @@ module PostcoMcpResource
       key = cache.keys[kid]
       raise UnavailableError.new(fetched: true), cause: failure if key.nil? && failure
 
+      yield unavailable(failure) if failure && block_given?
       key
     end
 
     private
+
+    # Raised and rescued so the fetch failure becomes its cause.
+    def unavailable(failure)
+      raise UnavailableError.new("signing keys could not be refreshed", fetched: true), cause: failure
+    rescue UnavailableError => e
+      e
+    end
 
     def stale?(cache)
       @clock.call - cache.fetched_at > @ttl
@@ -110,6 +121,7 @@ module PostcoMcpResource
     # Returns the failure, or nil when the fetch succeeded.
     def refresh
       @cache = Cache.new(keys: usable_keys(@fetcher.call), fetched_at: @clock.call)
+      @had_keys = true
       @last_failure = nil
     rescue StandardError => e
       @last_failure = e

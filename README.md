@@ -18,7 +18,7 @@ Not in this gem: minting tokens (Tapir does that), the shop tables, and product 
   one request fetches, the others keep using the cached keys. Until the first fetch succeeds,
   requests answer 503 at once and a fetch is tried at most every 2 seconds. If refreshes keep
   failing, cached keys are trusted for at most 1 hour, then calls answer 503 until a fetch
-  succeeds. The JWKS URL must be https outside localhost.
+  succeeds, tried at most every 30 seconds. The JWKS URL must be https outside localhost.
 - `iss`, `exp` and `iat`, with 10 seconds of leeway. `aud` must be exactly this API's audience; a
   list of audiences is refused.
 - `ver` is `1`; `tid`, `shop_domain`, `sub`, `gid` and `jti` are present, and `tid` and
@@ -134,7 +134,8 @@ error level.
 | Failure | Reply | Reported |
 |---|---|---|
 | Verifier is nil | 503 | no: unset is how an app turns the endpoint off |
-| JWKS fetch failed | 503 | once per failed fetch, by the call that ran it, with the fetch error as `cause` |
+| JWKS fetch failed with no usable cached key | 503 | once per failed fetch, by the call that ran it, with the fetch error as `cause` |
+| JWKS refresh failed while the cached key still verifies | unchanged | the same: once per failed fetch, by the call that ran it |
 | Unexpected exception, or a controller without a scope | 500 | yes, with the claims' tenant and shop when there are any |
 | A refusal (4xx) | 4xx | never; it is audited |
 | A raising sink | unchanged | logged, never reported through the sink that failed |

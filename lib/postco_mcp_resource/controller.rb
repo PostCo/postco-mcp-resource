@@ -108,7 +108,7 @@ module PostcoMcpResource
     end
 
     def verify_mcp_token(verifier)
-      verifier.verify(mcp_bearer_token)
+      verifier.verify(mcp_bearer_token) { |key_failure| report_mcp_failure(key_failure, mcp_error_context) }
     rescue ServiceUnavailableError => e
       key_failure = e.cause
       if key_failure.is_a?(KeySet::UnavailableError) && key_failure.fetched?

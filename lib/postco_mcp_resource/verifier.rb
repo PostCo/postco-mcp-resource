@@ -45,10 +45,11 @@ module PostcoMcpResource
       @leeway = leeway
     end
 
-    def verify(token)
+    # Yields a key refresh failure that did not stop the token from being checked, for reporting.
+    def verify(token, &on_key_failure)
       reject(:missing) if token.nil? || token.strip.empty?
 
-      payload = decode(token)
+      payload = decode(token, &on_key_failure)
       reject(:wrong_audience) unless payload["aud"] == @audience
       reject(:malformed) unless issued_in_the_past?(payload["iat"])
       reject(:unsupported_version) unless payload["ver"] == SUPPORTED_VERSION
@@ -60,8 +61,8 @@ module PostcoMcpResource
 
     private
 
-    def decode(token)
-      key = signing_key(token)
+    def decode(token, &)
+      key = signing_key(token, &)
       payload, = JWT.decode(
         token,
         key,
@@ -87,14 +88,14 @@ module PostcoMcpResource
       reject(:malformed)
     end
 
-    def signing_key(token)
+    def signing_key(token, &)
       header = header_of(token)
       reject(:malformed) unless header.is_a?(Hash)
       reject(:bad_signature) unless header["alg"] == ALGORITHM
       kid = header["kid"]
       reject(:bad_signature) unless kid.is_a?(String)
 
-      @keys.key_for(kid) || reject(:bad_signature)
+      @keys.key_for(kid, &) || reject(:bad_signature)
     rescue KeySet::UnavailableError
       raise ServiceUnavailableError, "Credentials cannot be checked right now."
     end

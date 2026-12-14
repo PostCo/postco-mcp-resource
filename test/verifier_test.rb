@@ -162,6 +162,23 @@ class VerifierTest < Minitest::Test
     assert_kind_of(SocketError, error.cause.cause)
   end
 
+  def test_yields_a_failed_key_refresh_while_the_cached_key_still_verifies
+    now = 0
+    fail_fetch = false
+    keys = PostcoMcpResource::KeySet.new(
+      fetcher: -> { fail_fetch ? raise(SocketError, "down") : PostcoMcpResource::TestHelpers.jwks },
+      clock: -> { now },
+    )
+    verifier = PostcoMcpResource::Verifier.new(issuer: ISSUER, audience: AUDIENCE, keys:)
+    verifier.verify(token)
+    fail_fetch = true
+    now += 601
+    failures = []
+
+    assert(verifier.verify(token) { |failure| failures << failure })
+    assert_equal([SocketError], failures.map { |failure| failure.cause.class })
+  end
+
   def test_refuses_to_build_a_verifier_without_an_issuer_or_audience
     keys = PostcoMcpResource::KeySet.new(fetcher: PostcoMcpResource::TestHelpers.key_fetcher)
 

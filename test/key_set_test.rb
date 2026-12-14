@@ -168,6 +168,56 @@ class KeySetTest < Minitest::Test
     fetching.join
   end
 
+  def test_a_failed_refresh_with_a_known_kid_serves_the_key_and_yields_the_failure_once_per_attempt
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+    failures = []
+    @now += 601
+
+    assert(keys.key_for("old") { |failure| failures << failure })
+    @now += 10
+    assert(keys.key_for("old") { |failure| failures << failure })
+    assert_equal(1, failures.size)
+    assert_predicate(failures.first, :fetched?)
+    assert_kind_of(SocketError, failures.first.cause)
+
+    @now += 30
+    assert(keys.key_for("old") { |failure| failures << failure })
+    assert_equal(2, failures.size)
+  end
+
+  def test_an_unknown_kid_whose_refetch_fails_raises_without_yielding
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+    @now += 31
+    failures = []
+
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("new") { |failure| failures << failure } }
+    assert_empty(failures)
+  end
+
+  def test_after_keys_are_dropped_fetches_are_spaced_by_the_refetch_interval
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+    @now += 3600
+    keys.key_for("old")
+    @now += 31
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_equal(3, @fetches)
+
+    @now += 2
+    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    refute_predicate(error, :fetched?)
+    assert_equal(3, @fetches)
+
+    @now += 28
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_equal(4, @fetches)
+  end
+
   def test_the_maximum_age_can_be_set
     keys = key_set(max_age: 60, ttl: 10)
     keys.key_for("old")
