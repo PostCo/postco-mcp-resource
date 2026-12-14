@@ -31,8 +31,7 @@ module PostcoMcpResource
     ].freeze
 
     included do
-      class_attribute :mcp_product_name, instance_writer: false
-      class_attribute :mcp_scope, instance_writer: false
+      class_attribute :mcp_product_name, :mcp_scope, instance_accessor: false, instance_predicate: false
 
       wrap_parameters false
 
@@ -81,7 +80,7 @@ module PostcoMcpResource
       super
     rescue *UNREADABLE_ARGUMENTS
       render_mcp_unreadable_arguments
-    rescue StandardError => e
+    rescue Exception => e # Any exception, so the audit never records an escaping one as a success.
       @mcp_error ||= e
       raise
     ensure
@@ -99,7 +98,7 @@ module PostcoMcpResource
       mcp_claims.require_scope!(scope)
       check_no_shop_in_arguments!
       shop = find_mcp_shop(mcp_claims)
-      raise RetailerInactiveError, "This store doesn't use #{mcp_product_name}." if shop.nil?
+      raise RetailerInactiveError, "This store doesn't use #{self.class.mcp_product_name}." unless shop
 
       check_mcp_tenant!(shop)
       @current_shop = shop
@@ -147,7 +146,7 @@ module PostcoMcpResource
 
     def report_mcp_error(error, context)
       ActiveSupport.error_reporter.report(error, handled: true, severity: :error, context:, source: REPORT_SOURCE)
-      logger&.error("[#{REPORT_SOURCE}] #{mcp_cause_chain(error)} #{context.to_json}")
+      logger&.error("[#{REPORT_SOURCE}] #{mcp_cause_chain(error)} #{context.to_json} #{mcp_root_backtrace(error)}")
     end
 
     def append_info_to_payload(payload)
@@ -167,7 +166,7 @@ module PostcoMcpResource
 
     def render_mcp_internal_error(error)
       report_mcp_failure(error, mcp_error_context(with_claims: true))
-      render_mcp_error(InternalError.new("#{mcp_product_name} hit an unexpected error."))
+      render_mcp_error(InternalError.new("#{self.class.mcp_product_name} hit an unexpected error."))
     end
 
     def render_mcp_unreadable_arguments(_error = nil)
@@ -184,7 +183,7 @@ module PostcoMcpResource
     end
 
     def unavailable_message
-      "#{mcp_product_name} can't check credentials right now."
+      "#{self.class.mcp_product_name} can't check credentials right now."
     end
 
     def mcp_error_context(with_claims: false)
@@ -199,6 +198,7 @@ module PostcoMcpResource
     end
 
     def deliver_mcp_audit(started_at)
+      event = nil
       call_mcp_sink(:mcp_audit) do
         event = Audit.event(
           claims: mcp_claims,
@@ -208,8 +208,12 @@ module PostcoMcpResource
           correlation_id: request.request_id,
           error: @mcp_error,
         )
-        ActiveSupport::Notifications.instrument(AUDIT_NOTIFICATION, event:, controller: self.class)
         mcp_audit(event)
+      end
+      return if event.nil?
+
+      call_mcp_sink(:audit_notification) do
+        ActiveSupport::Notifications.instrument(AUDIT_NOTIFICATION, event:, controller: self.class)
       end
     end
 
@@ -232,6 +236,11 @@ module PostcoMcpResource
         error = error.cause
       end
       chain.join(" <- caused by ")
+    end
+
+    def mcp_root_backtrace(error)
+      error = error.cause while error.cause
+      Array(error.backtrace).first(5).join(" | ")
     end
   end
 end

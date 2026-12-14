@@ -29,6 +29,8 @@ module Dummy
     end
   end
 
+  Interrupted = Class.new(Exception)
+
   ActionController::API.logger = Logger.new(LOG)
   ActionController::API.wrap_parameters format: [:json]
 
@@ -78,6 +80,14 @@ module Dummy
       raise "after render"
     end
 
+    def not_implemented
+      raise NotImplementedError, "later"
+    end
+
+    def exception
+      raise Dummy::Interrupted, "timed out"
+    end
+
     def refuse_after_render
       render json: { ok: true }
       raise PostcoMcpResource::InvalidArgumentError, "Too late."
@@ -120,6 +130,8 @@ module Dummy
       get "probes/fail", to: "probes#fail"
       get "probes/render_then_fail", to: "probes#render_then_fail"
       get "probes/refuse_after_render", to: "probes#refuse_after_render"
+      get "probes/not_implemented", to: "probes#not_implemented"
+      get "probes/exception", to: "probes#exception"
       get "unscoped", to: "unscoped#show"
       get "loose/shop", to: "loose_shops#show"
     end

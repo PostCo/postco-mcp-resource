@@ -62,6 +62,22 @@ class ControllerTest < DummyIntegrationTest
     assert_empty(@collector.reports)
   end
 
+  def test_audits_an_exception_outside_standard_error_as_internal_error
+    assert_raises(NotImplementedError) { mcp_request(token:, path: "/internal/v1/mcp/probes/not_implemented") }
+    assert_raises(Dummy::Interrupted) { mcp_request(token:, path: "/internal/v1/mcp/probes/exception") }
+
+    assert_equal(["internal_error", "internal_error"], Dummy.audit_events.map { |event| event[:outcome] })
+  end
+
+  def test_a_raising_audit_subscriber_does_not_drop_the_audit_event
+    raising = ->(*) { raise "subscriber down" }
+
+    ActiveSupport::Notifications.subscribed(raising, PostcoMcpResource::Controller::AUDIT_NOTIFICATION) do
+      assert_equal(200, mcp_request(token:).first)
+    end
+    assert_equal(["success"], Dummy.audit_events.map { |event| event[:outcome] })
+  end
+
   def test_the_default_audit_writes_one_json_line
     Dummy.audit_sink = nil
 
@@ -141,6 +157,7 @@ class ControllerTest < DummyIntegrationTest
       report[:context].slice(:mcp_operation, :correlation_id, :tenant_id, :shop_domain),
     )
     assert_match(/\[postco_mcp_resource\] RuntimeError: boom .*"mcp_operation":"dummy\/probes#fail"/, Dummy::LOG.string)
+    assert_match(/dummy_app\.rb:\d+:in .*fail/, Dummy::LOG.string)
   end
 
   def test_the_internal_error_reply_names_the_product_and_carries_the_correlation_id
@@ -231,6 +248,12 @@ class ControllerTest < DummyIntegrationTest
     assert_reply(401, "connection_not_found", token: token(tid: "07"))
   end
 
+  def test_a_shop_lookup_answering_false_is_refused
+    Dummy.shops["acme.myshopify.com"] = false
+
+    assert_reply(403, "retailer_inactive", token:)
+  end
+
   def test_the_tenant_guard_runs_before_the_shop_lookup
     assert_reply(400, "invalid_argument", token: token(shop_domain: "unknown.myshopify.com"), params: { "shop_id" => "2" })
     assert_equal(0, Dummy.lookups)
@@ -302,6 +325,10 @@ class ControllerTest < DummyIntegrationTest
   end
 
   # Class checks
+
+  def test_the_concerns_settings_are_not_actions
+    assert_empty(Dummy::ShopsController.action_methods.grep(/mcp/))
+  end
 
   def test_a_base_controller_missing_a_hook_fails_when_its_class_is_defined
     error = assert_raises(NotImplementedError) do
