@@ -11,10 +11,11 @@ module PostcoMcpResource
   module TestHelpers
     ISSUER = "https://issuer.test"
     KEY_ID = "postco-mcp-resource-test"
+    SIGNING_KEY = OpenSSL::PKey::EC.generate("prime256v1")
 
     class << self
       def signing_key
-        @signing_key ||= OpenSSL::PKey::EC.generate("prime256v1")
+        SIGNING_KEY
       end
 
       # Shaped as it arrives over HTTP, with string keys.
