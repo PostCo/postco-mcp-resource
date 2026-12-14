@@ -55,7 +55,7 @@ module Internal
         private
 
         def mcp_verifier = OrderEditing::Mcp.verifier          # nil answers 503 and is not reported
-        def find_mcp_shop(claims) = Shop.active.find_by(shopify_domain: claims.shop_domain)  # nil answers 403
+        def find_mcp_shop(claims) = Shop.active.find_by(shopify_domain: claims.shop_domain)  # nil or false answers 403
         def mcp_tenant_id(shop) = shop.tapir_shop_id            # or :unchecked where none is stored
       end
     end
@@ -80,9 +80,11 @@ OrderEditing::Mcp.verifier =
 ```
 
 An engine inside Tapir gets the issuer and an in-process key fetcher from the host, and builds one
-verifier for its own audience:
+verifier for its own audience on its configuration object, so the key cache lives as long as the
+process. The base controller's `mcp_verifier` returns `PostcoReviews.config.mcp_verifier`.
 
 ```ruby
+# lib/postco_reviews/configuration.rb
 def mcp_verifier
   return if mcp_issuer.blank? || mcp_key_fetcher.nil?
 
@@ -92,13 +94,19 @@ def mcp_verifier
 end
 ```
 
+Built in the controller instead, it would be a new `KeySet`, and a new key fetch, on every call.
+The setters for `mcp_issuer` and `mcp_key_fetcher` clear `@mcp_verifier`.
+
 Rules worth knowing:
 
 - Name the base controller's modules nested, as above, so `Shop` resolves to the app's or the
   engine's own model.
-- A base controller missing `mcp_product`, `mcp_verifier`, `find_mcp_shop` or `mcp_tenant_id`
-  fails when its class is defined. A controller without `requires_mcp_scope` answers a reported
-  500 to every call, and the contract test below fails.
+- A base controller missing `mcp_product`, `mcp_verifier`, `find_mcp_shop` or `mcp_tenant_id`,
+  and a controller without `requires_mcp_scope`, answer a reported 500 to every call, and the
+  contract test below fails.
+- The concern's `rescue_from StandardError` overrides any `rescue_from` a parent controller
+  declares. Inherit the base from `ActionController::API` (or `ActionController::Base`) directly,
+  and add the base's own `rescue_from` after the `include`.
 - `mcp_tenant_id` returns `:unchecked` only where the app stores no Tapir shop id for that shop;
   `nil` is refused.
 - Raise `PostcoMcpResource::Error` subclasses from actions, or
@@ -108,8 +116,9 @@ Rules worth knowing:
 ### The key fetcher
 
 A `KeySet` fetcher is any callable that returns the JWKS as it arrives over HTTP: a Hash with
-**string** keys, `{ "keys" => [{ "kty" => "EC", "crv" => "P-256", "kid" => "...", ... }] }`. Tapir's
-in-process document has symbol keys, so its fetcher returns `SigningKey.jwks.deep_stringify_keys`.
+**string** keys, `{ "keys" => [{ "kty" => "EC", "crv" => "P-256", "kid" => "...", ... }] }`. A
+fetcher that builds the document in process with symbol keys must convert them to strings
+(`deep_stringify_keys`) before returning it.
 Any other shape, or a document with no ES256 P-256 key with a string `kid`, is a failed fetch.
 
 ### Audit and reporting
@@ -119,7 +128,7 @@ The default sink logs it as one JSON line; override `mcp_audit(event)` to send i
 audit is best effort: a sink that raises is logged and the reply stands.
 
 The gem decides when to report; `report_mcp_error(error, context)` decides where. The default
-calls `Rails.error.report` at error level and logs one line with the cause chain. Every report is
+calls `Rails.error.report` at error level and logs one line with the cause chain and the first lines of the root error's backtrace. Every report is
 error level.
 
 | Failure | Reply | Reported |
