@@ -54,7 +54,7 @@ module Internal
 
         private
 
-        def mcp_verifier = OrderEditing::Mcp.verifier          # nil answers 503 and is not reported
+        def mcp_verifier = Rails.configuration.x.mcp_verifier  # nil answers 503 and is not reported
         def find_mcp_shop(claims) = Shop.active.find_by(shopify_domain: claims.shop_domain)  # nil or false answers 403
         def mcp_tenant_id(shop) = shop.tapir_shop_id            # or :unchecked where none is stored
       end
@@ -70,14 +70,19 @@ class Internal::V1::Mcp::ShopsController < Internal::V1::Mcp::BaseController
 end
 ```
 
-An app outside Tapir builds its verifier once, at boot:
+An app outside Tapir builds its verifier once, at boot, and keeps it in `config.x` or a constant.
+Not in a module attribute of autoloaded code: a reload would drop it.
 
 ```ruby
 # config/initializers/postco_mcp_resource.rb
-issuer = ENV["MCP_OAUTH_ISSUER"]                             # the value Tapir mints `iss` from
-OrderEditing::Mcp.verifier =
+issuer = ENV["MCP_OAUTH_ISSUER"]
+Rails.configuration.x.mcp_verifier =
   issuer.present? ? PostcoMcpResource::Verifier.remote(issuer:, audience: "order-editing-api") : nil
 ```
+
+The issuer must match the `iss` Tapir mints. `Verifier.remote` strips spaces and one trailing
+slash, and Tapir's `iss` is compared after the same trim. It raises `ArgumentError` at boot for an
+issuer that is not a URL, has no host, or is not https (plain http only on localhost).
 
 An engine inside Tapir gets the issuer and an in-process key fetcher from the host, and builds one
 verifier for its own audience on its configuration object, so the key cache lives as long as the
@@ -107,8 +112,11 @@ Rules worth knowing:
 - The concern's `rescue_from StandardError` overrides any `rescue_from` a parent controller
   declares. Inherit the base from `ActionController::API` (or `ActionController::Base`) directly,
   and add the base's own `rescue_from` after the `include`.
-- `mcp_tenant_id` returns `:unchecked` only where the app stores no Tapir shop id for that shop;
+- `mcp_tenant_id` returns the stored Tapir shop id, a String or an Integer, compared with `tid`
+  as a string. It returns `:unchecked` only where the app stores no Tapir shop id for that shop;
   `nil` is refused.
+- Any error an action does not rescue answers a reported JSON 500, `ActiveRecord::RecordNotFound`
+  included. Rescue it in the app to answer 404.
 - Raise `PostcoMcpResource::Error` subclasses from actions, or
   `PostcoMcpResource::Error.new(message, code:, http_status:)` for a code of the app's own. The
   Worker shows `error.code` and `error.message` to the model, so write the message for a merchant.
@@ -124,11 +132,14 @@ Any other shape, or a document with no ES256 P-256 key with a string `kid`, is a
 ### Audit and reporting
 
 Every call writes one audit event, after the reply is final, with the keys `Audit.event` builds.
-The default sink logs it as one JSON line; override `mcp_audit(event)` to send it elsewhere. The
-audit is best effort: a sink that raises is logged and the reply stands.
+The default sink logs it as one JSON line; override `mcp_audit(event)` to send it elsewhere. Then
+the `mcp_audit.postco_mcp_resource` notification is instrumented with the payload
+`{ event:, controller: }`, the controller being the class that answered. The audit is best effort:
+a sink or subscriber that raises is logged and the reply stands.
 
 The gem decides when to report; `report_mcp_error(error, context)` decides where. The default
-calls `Rails.error.report` at error level and logs one line with the cause chain and the first lines of the root error's backtrace. Every report is
+calls `Rails.error.report(error, handled: true, severity: :error, context:)` under Rails' default
+source, with `tenant_id` and `shop_domain` in the context when the claims have them, and logs one line with the cause chain and the first lines of the root error's backtrace. Every report is
 error level.
 
 | Failure | Reply | Reported |
@@ -142,15 +153,31 @@ error level.
 
 ## Tests
 
-`PostcoMcpResource::TestHelpers` signs tokens with a key generated for the test run.
-`TestHelpers.verifier(audience:)` trusts them; for an engine, set its issuer to
-`TestHelpers::ISSUER` and its fetcher to `TestHelpers.key_fetcher` instead.
+`PostcoMcpResource::TestHelpers` signs tokens with a key generated for the test run. It is not
+loaded by the gem's main file. `TestHelpers.verifier(audience:)` trusts the tokens.
 
 ```ruby
+require "postco_mcp_resource/test_helpers"
 include PostcoMcpResource::TestHelpers
 
 token = mcp_token_for(audience: "order-editing-api", shop_domain: "acme.myshopify.com", scopes: ["order_editing.edits:read"])
 ```
+
+An engine sets its issuer and fetcher instead, and restores them after each test:
+
+```ruby
+setup do
+  config = PostcoReviews.config
+  @was = [config.mcp_issuer, config.mcp_key_fetcher]
+  config.mcp_issuer = PostcoMcpResource::TestHelpers::ISSUER
+  config.mcp_key_fetcher = PostcoMcpResource::TestHelpers.key_fetcher
+end
+
+teardown { PostcoReviews.config.mcp_issuer, PostcoReviews.config.mcp_key_fetcher = @was }
+```
+
+The engine's own Gemfile pins the gem's git tag too, for its dummy app; the gemspec alone does not
+say where to fetch it from.
 
 `PostcoMcpResource::EndpointContract` runs the same refusals against every app's real endpoint:
 
@@ -161,13 +188,13 @@ require "postco_mcp_resource/endpoint_contract"
 class McpContractTest < ActionDispatch::IntegrationTest
   include PostcoMcpResource::EndpointContract
 
-  setup { @was, OrderEditing::Mcp.verifier = OrderEditing::Mcp.verifier, PostcoMcpResource::TestHelpers.verifier(audience: mcp_audience) }
-  teardown { OrderEditing::Mcp.verifier = @was }
+  setup { @was, Rails.configuration.x.mcp_verifier = Rails.configuration.x.mcp_verifier, PostcoMcpResource::TestHelpers.verifier(audience: mcp_audience) }
+  teardown { Rails.configuration.x.mcp_verifier = @was }
 
   def mcp_audience = "order-editing-api"
   def mcp_shop_domain = shops(:acme).shopify_domain
   def mcp_scopes = ["order_editing.edits:read"]
-  def mcp_tid = :unchecked                                    # or the shop's stored Tapir shop id
+  def mcp_tid = :unchecked                                    # or the shop's stored Tapir shop id, String or Integer
 
   def mcp_request(token:, params: {}, query: nil, body: nil, content_type: nil)
     path = "/internal/v1/mcp/shop"
@@ -179,8 +206,28 @@ class McpContractTest < ActionDispatch::IntegrationTest
 end
 ```
 
-The contract skips its `tid` test when `mcp_tid` is `:unchecked`. Keep tests of the app's own shop
-rules (uninstalled, banned, unsubscribed) in the app.
+The contract skips its `tid` test when `mcp_tid` is `:unchecked`. Its scope test checks every
+controller under the base that a route reaches, in the host's routes and in mounted engines', and
+skips classes with no actions; a controller a test defines without a route is ignored. It reads
+`Rails.application.routes`; override `mcp_route_sets` to return other route sets.
+
+`contract_token(**claims)`, `assert_mcp_refused(status, code, token:, **request)` and
+`capture_mcp_audit_events { }` are public, for the app's own endpoint tests. Keep tests of the
+app's own shop rules (uninstalled, banned, unsubscribed) in the app.
+
+## Upgrading from 0.1
+
+- Every reply sends `Cache-Control: no-store`.
+- Reports are error level, with `tenant_id` and `shop_domain` in the context.
+- A failed key fetch is reported as `KeySet::UnavailableError` with the fetch error as `cause`, once per failed fetch.
+- An unconfigured endpoint (nil verifier) answers 503 and is not reported.
+- A malformed query string or an unreadable body answers an audited JSON 400.
+- `aud` must be the audience string itself; `tid` and `shop_domain` must be strings.
+- The tenant guard runs before the shop lookup: an unknown shop with a shop named in the request answers 400.
+- `tid` is compared with the shop's stored Tapir shop id, from `mcp_tenant_id`.
+- A controller without a scope answers a reported 500 before the token is read.
+- Any error an action does not rescue answers a reported JSON 500; rescue `ActiveRecord::RecordNotFound` in the app for 404.
+- The bearer header tolerates extra spaces.
 
 ## Development
 
