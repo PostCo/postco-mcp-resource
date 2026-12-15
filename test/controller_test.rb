@@ -253,6 +253,11 @@ class ControllerTest < DummyIntegrationTest
     assert_equal([PostcoMcpResource::Controller::MissingScopeError], @collector.reports.map { |report| report[:error].class })
   end
 
+  def test_a_missing_scope_is_refused_before_the_shop_lookup_even_for_an_unknown_shop
+    assert_reply(403, "insufficient_scope", token: token(scp: [], shop_domain: "unknown.myshopify.com"))
+    assert_equal(0, Dummy.lookups)
+  end
+
   # Tenant
 
   def test_a_token_for_another_tapir_shop_is_refused
@@ -293,6 +298,10 @@ class ControllerTest < DummyIntegrationTest
   end
 
   # Arguments
+
+  def test_answers_a_path_argument_that_names_no_shop
+    assert_equal(200, mcp_request(token:, path: "/internal/v1/mcp/orders/7").first)
+  end
 
   def test_refuses_a_shop_named_in_a_path_argument
     assert_reply(400, "invalid_argument", token:, path: "/internal/v1/mcp/shops/2")

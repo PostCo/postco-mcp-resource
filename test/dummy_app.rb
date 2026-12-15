@@ -160,6 +160,7 @@ module Dummy
       get "shop", to: "shops#show"
       post "shop", to: "shops#show"
       get "shops/:shop_id", to: "shops#show"
+      get "orders/:id", to: "shops#show"
       get "probes/needs", to: "probes#needs"
       get "probes/fail", to: "probes#fail"
       get "probes/render_then_fail", to: "probes#render_then_fail"
