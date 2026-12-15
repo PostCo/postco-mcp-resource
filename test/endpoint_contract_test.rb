@@ -11,6 +11,7 @@ class EndpointContractTest < DummyIntegrationTest
   def mcp_scopes = [SCOPE]
   def mcp_audience = AUDIENCE
   def mcp_tid = "1"
+  def mcp_route_sets = [Dummy::ROUTES]
 end
 
 class UncheckedTenantContractTest < DummyIntegrationTest
@@ -24,4 +25,5 @@ class UncheckedTenantContractTest < DummyIntegrationTest
   def mcp_scopes = [SCOPE]
   def mcp_audience = AUDIENCE
   def mcp_tid = :unchecked
+  def mcp_route_sets = [Dummy::ROUTES]
 end

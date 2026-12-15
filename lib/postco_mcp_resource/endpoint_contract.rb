@@ -2,7 +2,7 @@
 
 require "openssl"
 require "securerandom"
-require "active_support/core_ext/class/subclasses"
+require "active_support/core_ext/string/inflections"
 require "active_support/notifications"
 require "postco_mcp_resource/test_helpers"
 require "postco_mcp_resource/controller"
@@ -157,17 +157,41 @@ module PostcoMcpResource
 
     def test_mcp_contract_every_controller_under_the_base_declares_a_scope
       base = mcp_base_controller
-      Rails.application.eager_load! if defined?(Rails.application) && Rails.application
+      unscoped = mcp_routed_controllers.select { |controller| controller <= base && controller.action_methods.any? }
+        .reject(&:mcp_scope)
 
-      unscoped = base.descendants.select { |controller| controller.action_methods.any? }.reject(&:mcp_scope)
       assert_empty(unscoped.map(&:name), "these controllers under #{base.name} must call requires_mcp_scope")
     end
 
-    private
+    # Public, so an app's own tests mint, refuse and capture the same way.
 
     def contract_token(**overrides)
       tid = mcp_tid == :unchecked ? "1" : mcp_tid.to_s
       mcp_token_for(**{ audience: mcp_audience, shop_domain: mcp_shop_domain, scopes: mcp_scopes, tid: }.merge(overrides))
+    end
+
+    def assert_mcp_refused(status, code, token:, **request)
+      actual_status, body = mcp_request(token:, **request)
+
+      assert_equal(status, actual_status, "expected #{status} #{code}, got #{actual_status} #{body.inspect}")
+      assert_kind_of(Hash, body, "expected the connector's JSON error, got #{body.inspect}")
+      assert_equal(code, body.dig("error", "code"))
+    end
+
+    # Runs the block and returns the payloads (`event:`, `controller:`) of the audits it wrote.
+    def capture_mcp_audit_events(&)
+      events = []
+      test_thread = Thread.current
+      record = ->(*, payload) { events << payload if Thread.current == test_thread }
+      ActiveSupport::Notifications.subscribed(record, Controller::AUDIT_NOTIFICATION, &)
+      events
+    end
+
+    private
+
+    # The route sets searched for controllers; an app whose routes live elsewhere overrides it.
+    def mcp_route_sets
+      [Rails.application.routes]
     end
 
     # The topmost class that includes the concern, found from the controller that answered.
@@ -179,20 +203,28 @@ module PostcoMcpResource
       controller.ancestors.reverse.find { |ancestor| ancestor.is_a?(Class) && ancestor.include?(Controller) }
     end
 
-    def capture_mcp_audit_events(&)
-      events = []
-      test_thread = Thread.current
-      record = ->(*, payload) { events << payload if Thread.current == test_thread }
-      ActiveSupport::Notifications.subscribed(record, Controller::AUDIT_NOTIFICATION, &)
-      events
+    # Routed controllers only, following mounts, so nothing unrouted is loaded or checked.
+    def mcp_routed_controllers(route_sets = mcp_route_sets)
+      route_sets.flat_map do |route_set|
+        route_set.routes.flat_map do |route|
+          mounted = mcp_mounted_route_set(route.app)
+          next mcp_routed_controllers([mounted]) if mounted
+
+          name = route.defaults[:controller]
+          name ? [ActiveSupport::Inflector.safe_constantize("#{name.camelize}Controller")].compact : []
+        end
+      end.uniq
     end
 
-    def assert_mcp_refused(status, code, token:, **request)
-      actual_status, body = mcp_request(token:, **request)
+    def mcp_mounted_route_set(app)
+      3.times do
+        return app if app.is_a?(ActionDispatch::Routing::RouteSet)
+        return app.routes if app.respond_to?(:routes) && app.routes.is_a?(ActionDispatch::Routing::RouteSet)
+        break unless app.respond_to?(:app)
 
-      assert_equal(status, actual_status, "expected #{status} #{code}, got #{actual_status} #{body.inspect}")
-      assert_kind_of(Hash, body, "expected the connector's JSON error, got #{body.inspect}")
-      assert_equal(code, body.dig("error", "code"))
+        app = app.app
+      end
+      nil
     end
   end
 end

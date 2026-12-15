@@ -247,7 +247,7 @@ class ControllerTest < DummyIntegrationTest
   end
 
   def test_a_scope_declared_on_a_parent_does_not_cover_a_subclass
-    status, body = mcp_request(token:, path: "/internal/v1/mcp/loose/inheriting")
+    status, body = mcp_request(token:, path: "/internal/v1/mcp/engine/inheriting")
 
     assert_equal([500, "internal_error"], [status, body.dig("error", "code")])
     assert_equal([PostcoMcpResource::Controller::MissingScopeError], @collector.reports.map { |report| report[:error].class })
@@ -385,6 +385,12 @@ class ControllerTest < DummyIntegrationTest
     end
   end
 
+  def test_the_contract_ignores_an_unrouted_controller_a_test_defines_under_the_base
+    result = contract(path: "/internal/v1/mcp/shop").new("test_mcp_contract_every_controller_under_the_base_declares_a_scope").run
+
+    assert_empty(result.failures)
+  end
+
   def test_the_contract_finds_a_base_missing_a_hook
     result = contract(path: "/internal/v1/mcp/hookless/shop").new("test_mcp_contract_the_base_defines_its_hooks").run
 
@@ -410,6 +416,11 @@ class ControllerTest < DummyIntegrationTest
     refute_match("LooseAbstractController", result.failures.first.message)
   end
 
+  # A test-only controller under the endpoint's base, as an app's test file might define one.
+  class Dummy::TestOnlyController < Dummy::BaseController
+    def show = head(:ok)
+  end
+
   # A contract test class aimed at another endpoint, run by hand rather than by Minitest.
   def contract(path:)
     Class.new(DummyIntegrationTest) do
@@ -422,6 +433,7 @@ class ControllerTest < DummyIntegrationTest
       def mcp_scopes = [SCOPE]
       def mcp_audience = AUDIENCE
       def mcp_tid = "1"
+      def mcp_route_sets = [Dummy::ROUTES]
     end
   end
 

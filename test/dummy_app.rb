@@ -144,8 +144,18 @@ module Dummy
     def show = head(:ok)
   end
 
+  # Mounted like an engine's routes, so the contract's route walk is proven to follow mounts.
+  ENGINE_ROUTES = ActionDispatch::Routing::RouteSet.new
+  ENGINE_ROUTES.draw do
+    scope module: "dummy" do
+      get "unscoped", to: "loose_unscoped#show"
+      get "inheriting", to: "loose_inheriting#show"
+    end
+  end
+
   ROUTES = ActionDispatch::Routing::RouteSet.new
   ROUTES.draw do
+    mount ENGINE_ROUTES => "/internal/v1/mcp/engine"
     scope "internal/v1/mcp", module: "dummy" do
       get "shop", to: "shops#show"
       post "shop", to: "shops#show"
@@ -158,7 +168,6 @@ module Dummy
       get "probes/exception", to: "probes#exception"
       get "unscoped", to: "unscoped#show"
       get "loose/shop", to: "loose_shops#show"
-      get "loose/inheriting", to: "loose_inheriting#show"
       get "hookless/shop", to: "hookless_shops#show"
     end
     scope "internal/v1/mcp" do
