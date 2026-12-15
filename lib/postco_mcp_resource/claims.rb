@@ -32,22 +32,11 @@ module PostcoMcpResource
       )
     end
 
-    def scope?(scope)
-      scopes.include?(scope)
-    end
-
     def require_scope!(scope)
-      return if scope?(scope)
+      return if scopes.include?(scope)
 
       raise InsufficientScopeError,
         "This connection was not granted #{scope}. Reconnect the connector and approve it to read this."
-    end
-
-    def require_any_scope!(accepted)
-      return if scopes.intersect?(accepted)
-
-      raise InsufficientScopeError,
-        "This credential carries no access scope. Expected one of #{accepted.join(", ")}."
     end
   end
 end

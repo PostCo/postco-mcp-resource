@@ -10,9 +10,20 @@ module PostcoMcpResource
   # rotated its key; refetches are spaced out so a stream of forged `kid`s cannot hammer Tapir.
   #
   # Once keys are cached, one request fetches while the others keep verifying with the cached keys,
-  # and a fetch that fails or yields no usable key keeps them.
+  # and a failed fetch keeps them, but only up to `max_age`: past it, while the last refresh failed,
+  # a key Tapir may have retired is no longer trusted and calls are unavailable until a fetch succeeds.
   class KeySet
-    class UnavailableError < StandardError; end
+    # `fetched?` is true only for the call that ran the failed fetch, so a failure is reported once.
+    class UnavailableError < StandardError
+      def initialize(message = "no signing keys could be fetched", fetched: false)
+        super(message)
+        @fetched = fetched
+      end
+
+      def fetched?
+        @fetched
+      end
+    end
 
     LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"].freeze
 
@@ -38,35 +49,63 @@ module PostcoMcpResource
       end
     end
 
-    def initialize(fetcher:, ttl: 600, refetch_interval: 30, first_fetch_interval: 2,
+    def initialize(fetcher:, ttl: 600, refetch_interval: 30, first_fetch_interval: 2, max_age: 3600,
       clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @fetcher = fetcher
       @ttl = ttl
       @refetch_interval = refetch_interval
       @first_fetch_interval = first_fetch_interval
+      @max_age = max_age
       @clock = clock
       @state = Mutex.new
       @fetching = false
       @cache = nil
       @attempted_at = nil
+      @last_failure = nil
+      @had_keys = false
     end
 
+    # Yields the failure, without changing the answer, when this call ran a refresh that failed
+    # while the cached key still answers.
     def key_for(kid)
+      forget_keys_past_max_age
+      failure = nil
       cache = @cache
       if cache.nil?
-        refresh if claim_fetch(@first_fetch_interval)
+        failure = refresh if claim_fetch(@had_keys ? @refetch_interval : @first_fetch_interval)
       elsif stale?(cache) || !cache.keys.key?(kid)
-        refresh if claim_fetch(@refetch_interval)
+        failure = refresh if claim_fetch(@refetch_interval)
       end
-      raise UnavailableError, "no signing keys could be fetched" if @cache.nil?
 
-      @cache.keys[kid]
+      cache = @cache
+      raise UnavailableError.new(fetched: !failure.nil?), cause: failure || @last_failure if cache.nil?
+
+      key = cache.keys[kid]
+      raise UnavailableError.new(fetched: true), cause: failure if key.nil? && failure
+
+      yield unavailable(failure) if failure && block_given?
+      key
     end
 
     private
 
+    # Raised and rescued so the fetch failure becomes its cause.
+    def unavailable(failure)
+      raise UnavailableError.new("signing keys could not be refreshed", fetched: true), cause: failure
+    rescue UnavailableError => e
+      e
+    end
+
     def stale?(cache)
       @clock.call - cache.fetched_at > @ttl
+    end
+
+    # Only while refreshes fail: idle keys past max_age are still Tapir's last answer.
+    def forget_keys_past_max_age
+      cache = @cache
+      return if cache.nil? || @last_failure.nil? || @clock.call - cache.fetched_at <= @max_age
+
+      @state.synchronize { @cache = nil if @cache.equal?(cache) }
     end
 
     def claim_fetch(interval)
@@ -79,24 +118,33 @@ module PostcoMcpResource
       end
     end
 
+    # Returns the failure, or nil when the fetch succeeded.
     def refresh
-      keys = usable_keys(@fetcher.call)
-      @cache = Cache.new(keys: keys, fetched_at: @clock.call) unless keys.empty?
-    rescue StandardError
-      nil
+      @cache = Cache.new(keys: usable_keys(@fetcher.call), fetched_at: @clock.call)
+      @had_keys = true
+      @last_failure = nil
+    rescue StandardError => e
+      @last_failure = e
     ensure
       @state.synchronize { @fetching = false }
     end
 
     def usable_keys(document)
-      entries = document.is_a?(Hash) ? Array(document["keys"]) : []
-      entries.each_with_object({}) do |entry, keys|
+      entries = document["keys"] if document.is_a?(Hash)
+      unless entries.is_a?(Array)
+        raise UnavailableError, "JWKS document must be a Hash with a \"keys\" array, with string keys"
+      end
+
+      keys = entries.each_with_object({}) do |entry, found|
         next unless es256?(entry) && entry["kid"].is_a?(String)
 
-        keys[entry["kid"]] = JWT::JWK.import(entry).verify_key
+        found[entry["kid"]] = JWT::JWK.import(entry).verify_key
       rescue StandardError
         next
-      end.freeze
+      end
+      raise UnavailableError, "JWKS has no usable ES256 P-256 key with a string kid" if keys.empty?
+
+      keys.freeze
     end
 
     def es256?(entry)

@@ -3,6 +3,8 @@
 require "test_helper"
 
 class KeySetTest < Minitest::Test
+  include ServesHttp
+
   def setup
     @now = 0.0
     @old_key = OpenSSL::PKey::EC.generate("prime256v1")
@@ -62,8 +64,169 @@ class KeySetTest < Minitest::Test
     @documents = [:fail]
     keys = key_set
 
-    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
     assert_equal(1, @fetches)
+    assert_kind_of(SocketError, error.cause)
+    assert_predicate(error, :fetched?)
+  end
+
+  def test_without_keys_a_spaced_out_call_carries_the_last_failure_but_is_not_the_one_that_fetched
+    @documents = [:fail]
+    keys = key_set
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+
+    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_equal(1, @fetches)
+    assert_kind_of(SocketError, error.cause)
+    refute_predicate(error, :fetched?)
+  end
+
+  def test_with_keys_an_unknown_kid_whose_refetch_fails_is_unavailable
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+    @now += 31
+
+    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("new") }
+    assert_equal(2, @fetches)
+    assert_kind_of(SocketError, error.cause)
+    assert_predicate(error, :fetched?)
+  end
+
+  def test_with_keys_an_unknown_kid_is_nil_when_the_refetch_succeeds_without_it
+    keys = key_set
+    keys.key_for("old")
+    @now += 31
+
+    assert_nil(keys.key_for("new"))
+    assert_equal(2, @fetches)
+  end
+
+  def test_a_document_with_symbol_keys_is_a_failure_that_names_the_shape
+    @documents = [{ keys: [JWT::JWK.new(@old_key, kid: "old").export] }]
+    keys = key_set
+
+    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_match(/"keys" array/, error.cause.message)
+  end
+
+  def test_a_document_without_a_usable_key_is_a_failure_that_names_the_shape
+    rsa = OpenSSL::PKey::RSA.generate(2048)
+    @documents = [wire(keys: [JWT::JWK.new(rsa, kid: "rsa").export])]
+    keys = key_set
+
+    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("rsa") }
+    assert_match(/ES256/, error.cause.message)
+  end
+
+  def test_a_successful_fetch_clears_the_stored_failure
+    @documents = [:fail]
+    keys = key_set(max_age: 100)
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    @documents = [jwks([@old_key, "old"])]
+    @now += 2
+    assert(keys.key_for("old"))
+
+    @now += 601
+    release = Queue.new
+    @release = release
+    @documents = [:block]
+    fetching = Thread.new { keys.key_for("old") }
+    Thread.pass until @fetches == 3
+
+    assert(keys.key_for("old"), "an old failure dropped keys the last refresh fetched")
+    release << true
+    fetching.join
+  end
+
+  def test_cached_keys_are_dropped_past_the_maximum_age_while_refreshes_fail
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+
+    @now += 3600
+    assert(keys.key_for("old"))
+
+    @now += 31
+    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_predicate(error, :fetched?)
+    assert_kind_of(SocketError, error.cause)
+  end
+
+  def test_cached_keys_past_the_maximum_age_are_kept_while_the_last_refresh_succeeded
+    keys = key_set
+    keys.key_for("old")
+    @now += 3601
+    release = Queue.new
+    @release = release
+    @documents = [:block]
+    fetching = Thread.new { keys.key_for("old") }
+    Thread.pass until @fetches == 2
+
+    assert(keys.key_for("old"))
+    release << true
+    fetching.join
+  end
+
+  def test_a_failed_refresh_with_a_known_kid_serves_the_key_and_yields_the_failure_once_per_attempt
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+    failures = []
+    @now += 601
+
+    assert(keys.key_for("old") { |failure| failures << failure })
+    @now += 10
+    assert(keys.key_for("old") { |failure| failures << failure })
+    assert_equal(1, failures.size)
+    assert_predicate(failures.first, :fetched?)
+    assert_kind_of(SocketError, failures.first.cause)
+
+    @now += 30
+    assert(keys.key_for("old") { |failure| failures << failure })
+    assert_equal(2, failures.size)
+  end
+
+  def test_an_unknown_kid_whose_refetch_fails_raises_without_yielding
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+    @now += 31
+    failures = []
+
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("new") { |failure| failures << failure } }
+    assert_empty(failures)
+  end
+
+  def test_after_keys_are_dropped_fetches_are_spaced_by_the_refetch_interval
+    keys = key_set
+    keys.key_for("old")
+    @documents = [:fail]
+    @now += 3600
+    keys.key_for("old")
+    @now += 31
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_equal(3, @fetches)
+
+    @now += 2
+    error = assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    refute_predicate(error, :fetched?)
+    assert_equal(3, @fetches)
+
+    @now += 28
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
+    assert_equal(4, @fetches)
+  end
+
+  def test_the_maximum_age_can_be_set
+    keys = key_set(max_age: 60, ttl: 10)
+    keys.key_for("old")
+    @documents = [:fail]
+    @now += 31
+    assert(keys.key_for("old"))
+    @now += 30
+
+    assert_raises(PostcoMcpResource::KeySet::UnavailableError) { keys.key_for("old") }
   end
 
   def test_before_the_first_success_refuses_without_fetching_until_two_seconds_pass
@@ -144,7 +307,7 @@ class KeySetTest < Minitest::Test
   end
 
   def test_http_fetcher_reads_a_jwks_document
-    url = serve("200 OK", JSON.generate(jwks([@old_key, "old"])))
+    url = "#{serve("200 OK", JSON.generate(jwks([@old_key, "old"])))}/oauth/jwks"
 
     assert_equal("old", PostcoMcpResource::KeySet.http_fetcher(url).call["keys"].first["kid"])
   end
@@ -154,28 +317,16 @@ class KeySetTest < Minitest::Test
   end
 
   def test_http_fetcher_refuses_a_non_success_response
-    url = serve("500 Internal Server Error", "{}")
+    url = "#{serve("500 Internal Server Error", "{}")}/oauth/jwks"
 
     assert_raises(PostcoMcpResource::KeySet::UnavailableError) { PostcoMcpResource::KeySet.http_fetcher(url).call }
   end
 
   private
 
-  def serve(status, body)
-    server = TCPServer.new("127.0.0.1", 0)
-    Thread.new do
-      client = server.accept
-      while (line = client.gets) && line != "\r\n"; end
-      client.write("HTTP/1.1 #{status}\r\ncontent-type: application/json\r\n" \
-        "content-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
-      client.close
-      server.close
-    end
-    "http://127.0.0.1:#{server.addr[1]}/oauth/jwks"
-  end
-
-  def key_set
+  def key_set(**options)
     PostcoMcpResource::KeySet.new(
+      **options,
       fetcher: lambda {
         @fetches += 1
         document = @documents.first

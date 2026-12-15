@@ -41,27 +41,15 @@ module PostcoMcpResource
     end
   end
 
-  class NotFoundError < Error
-    def initialize(message)
-      super(message, code: "not_found", http_status: 404)
-    end
-  end
-
-  class RateLimitedError < Error
-    def initialize(message)
-      super(message, code: "rate_limited", http_status: 429)
-    end
-  end
-
   class ServiceUnavailableError < Error
     def initialize(message)
       super(message, code: "service_unavailable", http_status: 503)
     end
   end
 
-  class TimeoutError < Error
+  class InternalError < Error
     def initialize(message)
-      super(message, code: "timeout", http_status: 504)
+      super(message, code: "internal_error", http_status: 500)
     end
   end
 end

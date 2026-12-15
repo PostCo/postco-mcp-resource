@@ -3,6 +3,7 @@
 require "base64"
 require "json"
 require "jwt"
+require "uri"
 
 module PostcoMcpResource
   # Checks the 60-second token the Worker exchanges for on each tool call (RFC 8693). Cryptography
@@ -11,6 +12,7 @@ module PostcoMcpResource
     ALGORITHM = "ES256"
     SUPPORTED_VERSION = 1
     REQUIRED_CLAIMS = ["tid", "shop_domain", "sub", "gid", "jti"].freeze
+    STRING_CLAIMS = ["tid", "shop_domain"].freeze
 
     REJECTIONS = {
       missing: "No credential was presented.",
@@ -22,28 +24,57 @@ module PostcoMcpResource
       unsupported_version: "The credential presented is in a format this API does not accept.",
     }.freeze
 
+    # For an app outside Tapir: fetches `<issuer>/oauth/jwks` over https. Spaces and a trailing
+    # slash are removed from the issuer, as Tapir removes them before minting.
+    def self.remote(issuer:, audience:)
+      issuer = issuer.to_s.strip.delete_suffix("/")
+      raise ArgumentError, "PostcoMcpResource::Verifier needs an issuer" if issuer.empty?
+
+      check_issuer_url!(issuer)
+      new(issuer:, audience:, keys: KeySet.new(fetcher: KeySet.http_fetcher("#{issuer}/oauth/jwks")))
+    end
+
+    def self.check_issuer_url!(issuer)
+      uri = URI.parse(issuer)
+      return if %w[http https].include?(uri.scheme) && !uri.host.to_s.empty?
+
+      raise ArgumentError, "PostcoMcpResource::Verifier issuer must be an https URL with a host: #{issuer.inspect}"
+    rescue URI::InvalidURIError
+      raise ArgumentError, "PostcoMcpResource::Verifier issuer is not a URL: #{issuer.inspect}"
+    end
+    private_class_method :check_issuer_url!
+
+    attr_reader :audience
+
     def initialize(issuer:, audience:, keys:, leeway: 10)
+      { issuer:, audience: }.each do |name, value|
+        raise ArgumentError, "PostcoMcpResource::Verifier needs an #{name}" unless value.is_a?(String) && !value.strip.empty?
+      end
+
       @issuer = issuer
       @audience = audience
       @keys = keys
       @leeway = leeway
     end
 
-    def verify(token)
+    # Yields a key refresh failure that did not stop the token from being checked, for reporting.
+    def verify(token, &on_key_failure)
       reject(:missing) if token.nil? || token.strip.empty?
 
-      payload = decode(token)
+      payload = decode(token, &on_key_failure)
+      reject(:wrong_audience) unless payload["aud"] == @audience
       reject(:malformed) unless issued_in_the_past?(payload["iat"])
       reject(:unsupported_version) unless payload["ver"] == SUPPORTED_VERSION
       reject(:malformed) unless REQUIRED_CLAIMS.all? { |claim| present?(payload[claim]) }
+      reject(:malformed) unless STRING_CLAIMS.all? { |claim| payload[claim].is_a?(String) }
 
       Claims.from_payload(payload)
     end
 
     private
 
-    def decode(token)
-      key = signing_key(token)
+    def decode(token, &)
+      key = signing_key(token, &)
       payload, = JWT.decode(
         token,
         key,
@@ -69,14 +100,14 @@ module PostcoMcpResource
       reject(:malformed)
     end
 
-    def signing_key(token)
+    def signing_key(token, &)
       header = header_of(token)
       reject(:malformed) unless header.is_a?(Hash)
       reject(:bad_signature) unless header["alg"] == ALGORITHM
       kid = header["kid"]
       reject(:bad_signature) unless kid.is_a?(String)
 
-      @keys.key_for(kid) || reject(:bad_signature)
+      @keys.key_for(kid, &) || reject(:bad_signature)
     rescue KeySet::UnavailableError
       raise ServiceUnavailableError, "Credentials cannot be checked right now."
     end
