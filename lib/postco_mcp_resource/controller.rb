@@ -20,7 +20,7 @@ module PostcoMcpResource
     REQUIRED_HOOKS = [:mcp_verifier, :find_mcp_shop, :mcp_tenant_id].freeze
     ROUTING_KEYS = ["controller", "action", "format"].freeze
     AUDIT_NOTIFICATION = "mcp_audit.postco_mcp_resource"
-    REPORT_SOURCE = "postco_mcp_resource"
+    LOG_TAG = "postco_mcp_resource"
 
     UNREADABLE_ARGUMENTS_MESSAGE = "The request's arguments could not be read."
     UNREADABLE_BODY_MESSAGE = "The request body is not valid JSON."
@@ -153,8 +153,8 @@ module PostcoMcpResource
     end
 
     def report_mcp_error(error, context)
-      ActiveSupport.error_reporter.report(error, handled: true, severity: :error, context:, source: REPORT_SOURCE)
-      logger&.error("[#{REPORT_SOURCE}] #{mcp_cause_chain(error)} #{context.to_json} #{mcp_root_backtrace(error)}")
+      ActiveSupport.error_reporter.report(error, handled: true, severity: :error, context:)
+      logger&.error("[#{LOG_TAG}] #{mcp_cause_chain(error)} #{context.to_json} #{mcp_root_backtrace(error)}")
     end
 
     def append_info_to_payload(payload)
@@ -235,7 +235,7 @@ module PostcoMcpResource
       yield
     rescue StandardError => e
       begin
-        logger&.error("[#{REPORT_SOURCE}] #{name} raised #{mcp_cause_chain(e)}")
+        logger&.error("[#{LOG_TAG}] #{name} raised #{mcp_cause_chain(e)}")
       rescue StandardError
         nil
       end

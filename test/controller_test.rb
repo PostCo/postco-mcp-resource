@@ -148,7 +148,7 @@ class ControllerTest < DummyIntegrationTest
     assert_equal(1, @collector.reports.size)
     report = @collector.reports.first
     assert_equal("boom", report[:error].message)
-    assert_equal([true, :error, "postco_mcp_resource"], report.values_at(:handled, :severity, :source))
+    assert_equal([true, :error, "application"], report.values_at(:handled, :severity, :source))
     assert_equal(
       {
         mcp_operation: "dummy/probes#fail", correlation_id: body.dig("error", "correlation_id"), tenant_id: "1",
