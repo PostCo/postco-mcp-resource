@@ -205,6 +205,13 @@ class VerifierTest < Minitest::Test
     end
   end
 
+  def test_remote_refuses_an_issuer_that_is_not_a_url_or_has_no_host
+    ["https://", "https:// bad host", "not a url", "issuer.test"].each do |issuer|
+      error = assert_raises(ArgumentError, issuer) { PostcoMcpResource::Verifier.remote(issuer:, audience: AUDIENCE) }
+      assert_match("issuer", error.message)
+    end
+  end
+
   def test_remote_refuses_plain_http_outside_this_machine
     assert_raises(ArgumentError) { PostcoMcpResource::Verifier.remote(issuer: "http://issuer.test", audience: AUDIENCE) }
   end

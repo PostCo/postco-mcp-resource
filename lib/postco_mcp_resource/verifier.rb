@@ -3,6 +3,7 @@
 require "base64"
 require "json"
 require "jwt"
+require "uri"
 
 module PostcoMcpResource
   # Checks the 60-second token the Worker exchanges for on each tool call (RFC 8693). Cryptography
@@ -29,8 +30,19 @@ module PostcoMcpResource
       issuer = issuer.to_s.strip.delete_suffix("/")
       raise ArgumentError, "PostcoMcpResource::Verifier needs an issuer" if issuer.empty?
 
+      check_issuer_url!(issuer)
       new(issuer:, audience:, keys: KeySet.new(fetcher: KeySet.http_fetcher("#{issuer}/oauth/jwks")))
     end
+
+    def self.check_issuer_url!(issuer)
+      uri = URI.parse(issuer)
+      return if %w[http https].include?(uri.scheme) && !uri.host.to_s.empty?
+
+      raise ArgumentError, "PostcoMcpResource::Verifier issuer must be an https URL with a host: #{issuer.inspect}"
+    rescue URI::InvalidURIError
+      raise ArgumentError, "PostcoMcpResource::Verifier issuer is not a URL: #{issuer.inspect}"
+    end
+    private_class_method :check_issuer_url!
 
     attr_reader :audience
 
